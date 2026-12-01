@@ -13,6 +13,12 @@
 
 Windows 版需完整解压 ZIP，再运行其中的 `CreativeToolbox.exe`。Mac 版需将 DMG 中的应用拖入「应用程序」，当前镜像适用于 macOS 13 及以上的 Apple Silicon Mac，尚未公证。[Mac 安装与权限说明](docs/MACOS.md)
 
+## Windows 轻量版试用
+
+纯白界面集中显示保存状态、应用规则和活动记录，可单独启动。首次进入观察模式。[使用说明](docs/AUTOSAVE_LITE.md) · [换电脑与开发交接](docs/AUTOSAVE_LITE_HANDOFF.md)
+
+![Windows 轻量版观察模式实窗](assets/demo/autosave-lite-windows.png)
+
 ## 第一次设置自动保存
 
 1. **先保存一份测试文档。** 在目标软件中新建文档，手动保存一次，确认该软件的保存快捷键。默认使用 Windows 的 **Ctrl+S** 或 macOS 的 **⌘S**。

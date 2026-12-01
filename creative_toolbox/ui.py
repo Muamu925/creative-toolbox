@@ -213,11 +213,11 @@ class ProfileDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, backend, store: Store, settings: Settings, start_timer=True):
+    def __init__(self, backend, store: Store, settings: Settings, start_timer=True, send_lock=None):
         super().__init__()
         self.store, self.settings, self.backend = store, settings, backend
         self.is_mac = store.platform == "darwin"
-        self.controller = Controller(backend, settings, self.on_event)
+        self.controller = Controller(backend, settings, self.on_event, send_lock)
         self.events: list[tuple[str, Event]] = []
         self.quitting = False
         self.backup_busy = False
@@ -801,6 +801,7 @@ class MainWindow(QMainWindow):
         if not self.quitting and assets and not assets.can_exit():
             return
         self.quitting = True
+        self.controller.disarm()
         if self.is_mac:
             self.mac_desktop.shutdown()
         self.resource_search.shutdown()
@@ -820,8 +821,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().quit()
 
     def disarm(self):
-        self.controller.automatic = False
-        self.controller.restart()
+        self.controller.disarm()
         self.update_mode()
 
     def toggle_automatic(self):
@@ -842,9 +842,11 @@ class MainWindow(QMainWindow):
                                       QMessageBox.StandardButton.Cancel)
         if result != QMessageBox.StandardButton.Yes:
             return
-        self.controller.automatic = True
-        self.controller.paused = False
-        self.controller.restart()
+        try:
+            self.controller.arm()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "暂时无法开启自动保存", str(exc))
+            return
         self.update_mode()
         self.on_event(Event("system", "工具箱", "已开启本次自动保存；所有间隔重新计时"))
 

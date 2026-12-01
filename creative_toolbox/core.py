@@ -60,6 +60,13 @@ class Profile:
     reminder_only: bool = False
 
     def validate(self) -> None:
+        if any(not isinstance(value, str) for value in
+               (self.id, self.name, self.identity, self.platform, self.style, self.custom)):
+            raise ValueError("应用规则的名称、程序和快捷键应为文本")
+        if type(self.enabled) is not bool or type(self.reminder_only) is not bool:
+            raise ValueError("应用规则的启用和提醒选项无效")
+        if type(self.interval) is not int or type(self.idle) is not int:
+            raise ValueError("保存间隔与空闲时间须为整数秒")
         if not self.id or not self.name.strip() or not self.identity.strip():
             raise ValueError("请填写应用名称和程序标识")
         if self.platform not in ("win32", "darwin"):
