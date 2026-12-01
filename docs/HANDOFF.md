@@ -6,6 +6,8 @@
 
 [文档入口](README.md) · [开发文档](DEVELOPMENT.md) · [文件夹说明](PROJECT_FILES.md)
 
+**Windows 轻量版交接（2026-12-01）**　便携包、源码、规则和验证步骤见 [轻量版开发交接](AUTOSAVE_LITE_HANDOFF.md)。
+
 ## 1. 交接结论与当前基线
 
 这是本地运行的 Python + PySide6 桌面应用，产品名「创作工具箱 / Creative Toolbox」，工作区名「设计工具箱」。接手后先重建 Python 环境、重现当前测试和启动结果，再恢复个人资源数据并继续开发。

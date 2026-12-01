@@ -16,6 +16,7 @@ def main() -> int:
     from PySide6.QtGui import QFont, QFontDatabase
     from PySide6.QtWidgets import QApplication, QMessageBox
     from .platforms import load_backend
+    from .session_lock import SessionLock
     from .storage import Store, data_directory
     from .ui import MainWindow, STYLE, app_icon
 
@@ -47,7 +48,7 @@ def main() -> int:
         backend = UnavailableBackend(sys.platform, "本次以安全预览启动，创作保护未启用。")
     else:
         backend = load_backend()
-    window = MainWindow(backend, store, store.load())
+    window = MainWindow(backend, store, store.load(), send_lock=SessionLock(data_directory() / "autosave.guard"))
     window.launch_root = launch_root
     window.show()
     if args.screenshot:

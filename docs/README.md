@@ -14,6 +14,8 @@
 
 ## 已实现功能的详细说明
 
+[Windows 轻量自动保存](AUTOSAVE_LITE.md) · [开发与换电脑交接](AUTOSAVE_LITE_HANDOFF.md)
+
 | 文档 | 内容 |
 | --- | --- |
 | [项目首页](../README.md) / [英文首页](../README.en.md) | 当前版本、功能范围、下载与产品介绍 |

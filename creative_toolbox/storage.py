@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .core import Profile, resolve_shortcut
 
+MAX_SETTINGS_BYTES = 8 * 1024**2
+
 
 def data_directory() -> Path:
     if sys.platform == "darwin":
@@ -33,6 +35,49 @@ class Settings:
     custom: str = "Ctrl+S"
 
 
+def read_settings(path: Path, platform: str) -> Settings:
+    with path.open("rb") as source:
+        content = source.read(MAX_SETTINGS_BYTES + 1)
+    if len(content) > MAX_SETTINGS_BYTES:
+        raise ValueError("规则文件超过 8 MiB")
+    raw = json.loads(content)
+    if not isinstance(raw, dict) or type(raw.get("schema")) is not int or raw["schema"] != 1:
+        raise ValueError("不支持的配置版本")
+    if not isinstance(raw.get("profiles"), list):
+        raise ValueError("缺少应用规则列表")
+    profiles = [Profile(**p) for p in raw["profiles"]]
+    settings = Settings(profiles, raw["style"], raw["custom"])
+    validate_settings(settings, platform)
+    return settings
+
+
+def validate_settings(settings: Settings, platform: str):
+    if not isinstance(settings.style, str) or not isinstance(settings.custom, str):
+        raise ValueError("全局快捷键无效")
+    for profile in settings.profiles:
+        profile.validate()
+    if len({p.id for p in settings.profiles}) != len(settings.profiles):
+        raise ValueError("应用标识重复")
+    resolve_shortcut(settings.style, settings.custom, platform)
+
+
+def write_settings(path: Path, settings: Settings, platform: str):
+    validate_settings(settings, platform)
+    content = json.dumps({"schema": 1, **asdict(settings)}, ensure_ascii=False, indent=2).encode("utf-8")
+    if len(content) > MAX_SETTINGS_BYTES:
+        raise ValueError("规则文件超过 8 MiB")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 class Store:
     def __init__(self, root: Path, platform: str) -> None:
         self.root, self.platform = root, platform
@@ -43,37 +88,13 @@ class Store:
         if not self.path.exists():
             return Settings(presets(self.platform), custom="Cmd+S" if self.platform == "darwin" else "Ctrl+S")
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            if raw.get("schema") != 1:
-                raise ValueError("不支持的配置版本")
-            profiles = [Profile(**p) for p in raw["profiles"]]
-            for profile in profiles:
-                profile.validate()
-            if len({p.id for p in profiles}) != len(profiles):
-                raise ValueError("应用标识重复")
-            settings = Settings(profiles, raw["style"], raw["custom"])
-            resolve_shortcut(settings.style, settings.custom, self.platform)
-            return settings
-        except (ValueError, KeyError, TypeError, OSError) as exc:
+            return read_settings(self.path, self.platform)
+        except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
             self.warning = f"配置未载入：{exc}。原文件保留，保存设置后将替换。"
             return Settings(presets(self.platform), custom="Cmd+S" if self.platform == "darwin" else "Ctrl+S")
 
     def save(self, settings: Settings) -> None:
-        for profile in settings.profiles:
-            profile.validate()
-        resolve_shortcut(settings.style, settings.custom, self.platform)
-        self.root.mkdir(parents=True, exist_ok=True)
-        payload = {"schema": 1, **asdict(settings)}
-        fd, name = tempfile.mkstemp(dir=self.root, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(payload, stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(name, self.path)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
+        write_settings(self.path, settings, self.platform)
 
     def event(self, kind: str, app: str, message: str) -> None:
         """Bounded local metadata only; never persist window titles or keystrokes."""

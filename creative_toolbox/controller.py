@@ -18,7 +18,7 @@ class Event:
 
 class Controller:
     def __init__(self, backend, settings: Settings,
-                 emit: Callable[[Event], None] = lambda event: None) -> None:
+                 emit: Callable[[Event], None] = lambda event: None, send_lock=None) -> None:
         self.backend, self.settings, self.emit = backend, settings, emit
         self.engine = Engine()
         self.automatic = False  # Never restore armed mode from disk.
@@ -26,6 +26,24 @@ class Controller:
         self.requests = 0
         self.observations = 0
         self._settle = None
+        self.send_lock = send_lock
+
+    def arm(self):
+        if not getattr(self.backend, "available", True):
+            raise ValueError("系统保存服务暂不可用。")
+        if not any(p.enabled and p.platform == self.backend.platform for p in self.settings.profiles):
+            raise ValueError("请先启用本机的一条应用规则。")
+        if self.send_lock is not None and not self.send_lock.acquire():
+            raise ValueError("另一个工具箱已开启自动保存。请在那个窗口切回观察模式后再开启。")
+        self.automatic = True
+        self.paused = False
+        self.restart()
+
+    def disarm(self):
+        self.automatic = False
+        if self.send_lock is not None:
+            self.send_lock.release()
+        self.restart()
 
     def restart(self) -> None:
         self.engine.reset()

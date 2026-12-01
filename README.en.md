@@ -13,6 +13,10 @@ Creative Toolbox provides **idle autosave** for creative applications on Windows
 
 On Windows, extract the entire ZIP and run `CreativeToolbox.exe`. On Mac, drag the application from the DMG to Applications. The preview DMG targets Apple Silicon and macOS 13 or later and is unnotarized. The application interface is primarily in Chinese. [Mac installation and permissions](docs/MACOS.md)
 
+## Windows Lite preview
+
+The standalone Windows window provides observation, per-app rules and an activity log. See the [user guide](docs/AUTOSAVE_LITE.md) and [developer handoff](docs/AUTOSAVE_LITE_HANDOFF.md) (Chinese).
+
 ## Set up and verify autosave
 
 1. **Start with a test document.** Save it manually once and check the creative application's save shortcut. The defaults are **Ctrl+S** on Windows and **⌘S** on macOS.

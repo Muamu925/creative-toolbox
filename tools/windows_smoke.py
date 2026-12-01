@@ -12,57 +12,55 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def receiver(marker: Path):
-    from PySide6.QtCore import QTimer, Qt, QObject, QEvent
-    from PySide6.QtGui import QKeySequence, QShortcut
-    from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget, QLineEdit
-    app = QApplication([])
-    window = QWidget()
-    window.setWindowTitle("Creative Toolbox — isolated save test")
-    window.resize(440, 160)
-    window.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-    layout = QVBoxLayout(window)
-    text = QLabel("Temporary test window. Only this window may receive the test shortcut.")
-    text.setWordWrap(True)
-    layout.addWidget(text)
-    editor = QLineEdit("Temporary draft — Ctrl+S writes only the test marker")
-    layout.addWidget(editor)
+def receiver(marker: Path, timeout=18):
+    import ctypes as C
+    from ctypes import wintypes as W
+    import tkinter as tk
+    from tkinter import ttk
 
-    def save():
+    window = tk.Tk()
+    window.title("Creative Toolbox — isolated save test")
+    window.geometry("475x150")
+    window.attributes("-topmost", True)
+    container = ttk.Frame(window, padding=15)
+    container.pack(fill="both", expand=True)
+    ttk.Label(container, text="Click the temporary draft, then wait for the save test.").pack(anchor="w")
+    editor = ttk.Entry(container)
+    editor.insert(0, "Temporary draft — Ctrl+S writes only the test document")
+    editor.pack(fill="x", pady=10)
+
+    def on_key(event):
+        if event.keysym in ("Control_L", "Control_R", "s", "S"):
+            with marker.with_suffix(".events.txt").open("a", encoding="utf-8") as stream:
+                stream.write(f"Tk keypress: {event.keysym}, modifier state {event.state:#x}\n")
+        if event.keysym.casefold() != "s" or not event.state & 0x0004:
+            return
         marker.write_text("SAVED: temporary test document\n", encoding="utf-8")
-        QTimer.singleShot(300, app.quit)
+        window.after(300, window.quit)
+        return "break"
 
-    shortcut = QShortcut(QKeySequence("Ctrl+S"), window)
-    shortcut.activated.connect(save)
-    class Recorder(QObject):
-        def eventFilter(self, obj, event):
-            if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut):
-                with marker.with_suffix(".events.txt").open("a", encoding="utf-8") as stream:
-                    stream.write(f"type={event.type()} key={event.key() if hasattr(event, 'key') else ''} modifiers={event.modifiers() if hasattr(event, 'modifiers') else ''}\n")
-            return False
-    recorder = Recorder()
-    app.installEventFilter(recorder)
-    window.show()
-    window.activateWindow()
-    window.setFocus()
-    marker.with_suffix(".ready.json").write_text(json.dumps({"pid": os.getpid(), "window": int(window.winId())}), encoding="utf-8")
+    editor.bind("<KeyPress>", on_key)
+    window.update_idletasks()
+    user = C.WinDLL("user32")
+    user.GetAncestor.argtypes, user.GetAncestor.restype = [W.HWND, W.UINT], W.HWND
+    user.SetForegroundWindow.argtypes, user.SetForegroundWindow.restype = [W.HWND], W.BOOL
+    hwnd = user.GetAncestor(window.winfo_id(), 2)
+    marker.with_suffix(".ready.json").write_text(json.dumps({"pid": os.getpid(), "window": hwnd}), encoding="utf-8")
     # Foreground request is limited to our test window, never a user's editor.
-    import ctypes
-    focus = ctypes.windll.user32.SetForegroundWindow
-    focus.argtypes = [ctypes.c_void_p]
-    focus.restype = ctypes.c_int
     def activate():
-        focus(int(window.winId()))
-        window.activateWindow()
-        editor.setFocus()
-    QTimer.singleShot(200, activate)
-    QTimer.singleShot(18000, app.quit)
-    return app.exec()
+        user.SetForegroundWindow(hwnd)
+        editor.focus_set()
+
+    window.after(200, activate)
+    window.after(timeout * 1000, window.quit)
+    window.mainloop()
+    window.destroy()
+    return 0
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--receiver":
-        return receiver(Path(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--receiver":
+        return receiver(Path(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) == 4 else 18)
     if sys.platform != "win32":
         print("Windows-only native integration check")
         return 2

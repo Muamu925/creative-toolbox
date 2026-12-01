@@ -20,6 +20,7 @@ build = ["PyInstaller>=6.16,<7"]
 
 [project.gui-scripts]
 creative-toolbox = "creative_toolbox.app:main"
+creative-autosave = "creative_toolbox.lite:main"
 
 [tool.setuptools.packages.find]
 include = ["creative_toolbox*"]
