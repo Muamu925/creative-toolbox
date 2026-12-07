@@ -75,6 +75,21 @@ pub struct GpuTelemetryEntry {
     pub driver_version: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskVolumeEntry {
+    pub mount: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub used_percent: u8,
+    #[serde(default)]
+    pub is_system: bool,
+    #[serde(default)]
+    pub removable: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemHealthSnapshot {
     pub platform: String,
@@ -118,6 +133,8 @@ pub struct SystemHealthSnapshot {
     pub disk_used_bytes: Option<u64>,
     pub disk_available_bytes: Option<u64>,
     pub disk_used_percent: Option<u8>,
+    #[serde(default)]
+    pub disks: Vec<DiskVolumeEntry>,
     pub battery_percent: Option<u8>,
     pub power_source: PowerSource,
     pub charging_state: ChargingState,
@@ -394,6 +411,97 @@ pub fn parse_df_pk_output(raw: &str) -> Option<ParsedDiskUsage> {
     })
 }
 
+pub fn parse_macos_df_volumes(raw: &str) -> Vec<DiskVolumeEntry> {
+    let mut volumes: Vec<DiskVolumeEntry> = Vec::new();
+    let mut seen_mounts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for line in raw.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 6 {
+            continue;
+        }
+        let fs = cols[0];
+        if !fs.starts_with("/dev/") {
+            continue;
+        }
+        let Ok(total_k) = cols[1].parse::<u64>() else {
+            continue;
+        };
+        let Ok(used_k) = cols[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(avail_k) = cols[3].parse::<u64>() else {
+            continue;
+        };
+        // Mount point may contain spaces (everything from column 5 onward).
+        let mount = cols[5..].join(" ");
+        let is_system = mount == "/System/Volumes/Data" || mount == "/";
+        let is_external = mount.starts_with("/Volumes/");
+        if !is_system && !is_external {
+            continue;
+        }
+        let lower_mount = mount.to_ascii_lowercase();
+        if lower_mount.contains("timemachine")
+            || lower_mount.contains("recovery")
+            || lower_mount.contains("simulator")
+        {
+            continue;
+        }
+        let total_bytes = total_k.saturating_mul(1024);
+        if total_bytes < 512 * 1024 * 1024 {
+            // Skip tiny mounted installer DMGs / boot partitions (< 512 MB)
+            continue;
+        }
+        let canonical_key = if mount == "/System/Volumes/Data" {
+            "/System/Volumes/Data".to_string()
+        } else {
+            mount.clone()
+        };
+        if !seen_mounts.insert(canonical_key) {
+            continue;
+        }
+        let used_bytes = used_k.saturating_mul(1024);
+        let available_bytes = avail_k.saturating_mul(1024);
+        let used_percent = if total_bytes > 0 {
+            ((used_bytes as f64 / total_bytes as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8
+        } else {
+            0
+        };
+        let label = if is_system {
+            Some("系统盘".to_string())
+        } else {
+            mount
+                .strip_prefix("/Volumes/")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        };
+        volumes.push(DiskVolumeEntry {
+            mount,
+            label,
+            total_bytes,
+            used_bytes,
+            available_bytes,
+            used_percent,
+            is_system,
+            removable: is_external,
+        });
+    }
+
+    // Prefer /System/Volumes/Data over / when both exist on APFS macOS
+    if volumes.iter().any(|v| v.mount == "/System/Volumes/Data") {
+        volumes.retain(|v| v.mount != "/");
+    }
+    volumes.sort_by(|a, b| {
+        b.is_system
+            .cmp(&a.is_system)
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+    volumes
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedBatteryInfo {
     pub battery_percent: Option<u8>,
@@ -464,7 +572,15 @@ pub fn parse_pmset_output(raw: &str) -> ParsedBatteryInfo {
 }
 
 fn run_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -822,6 +938,23 @@ pub(crate) struct RawWindowsGpu {
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct RawWindowsDisk {
+    #[serde(default)]
+    pub mount: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+    #[serde(default)]
+    pub is_system: bool,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct RawWindowsTelemetry {
     #[serde(default)]
     pub cpu_name: Option<String>,
@@ -841,6 +974,8 @@ pub(crate) struct RawWindowsTelemetry {
     pub disk_total_bytes: Option<u64>,
     #[serde(default)]
     pub disk_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub disks: Vec<RawWindowsDisk>,
     #[serde(default)]
     pub battery_percent: Option<u8>,
     #[serde(default)]
@@ -875,10 +1010,33 @@ pub(crate) struct RawWindowsProcess {
 pub(crate) struct WindowsTelemetryDeltaTracker {
     prev_net: Option<(f64, u64, u64)>,
     prev_procs: Option<(f64, HashMap<u32, f64>)>,
+    prev_cpu_times: Option<(u64, u64, u64)>,
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl WindowsTelemetryDeltaTracker {
+    pub fn sample_cpu_percent(&mut self, idle: u64, kernel: u64, user: u64) -> Option<u8> {
+        let out = if let Some((prev_idle, prev_kernel, prev_user)) = self.prev_cpu_times {
+            let d_idle = idle.saturating_sub(prev_idle);
+            let d_kernel = kernel.saturating_sub(prev_kernel);
+            let d_user = user.saturating_sub(prev_user);
+            // Note: on Windows GetSystemTimes, kernel time includes idle time.
+            let total = d_kernel.saturating_add(d_user);
+            if total > 0 {
+                let busy = total.saturating_sub(d_idle);
+                let pct = ((busy as f64 / total as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8;
+                Some(pct)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        self.prev_cpu_times = Some((idle, kernel, user));
+        out
+    }
     pub fn sample_network_rates(
         &mut self,
         now_secs: f64,
@@ -1439,6 +1597,37 @@ if ($byType.Count -gt 0) {
 }
 
 #[cfg(target_os = "windows")]
+fn read_windows_system_times() -> Option<(u64, u64, u64)> {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+    impl FileTime {
+        fn to_u64(self) -> u64 {
+            ((self.dw_high_date_time as u64) << 32) | (self.dw_low_date_time as u64)
+        }
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemTimes(
+            lp_idle_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> i32;
+    }
+    let mut idle = FileTime::default();
+    let mut kernel = FileTime::default();
+    let mut user = FileTime::default();
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    Some((idle.to_u64(), kernel.to_u64(), user.to_u64()))
+}
+
+#[cfg(target_os = "windows")]
 fn windows_delta_tracker() -> &'static Mutex<WindowsTelemetryDeltaTracker> {
     static TRACKER: OnceLock<Mutex<WindowsTelemetryDeltaTracker>> = OnceLock::new();
     TRACKER.get_or_init(|| Mutex::new(WindowsTelemetryDeltaTracker::default()))
@@ -1539,19 +1728,85 @@ pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
     let swap_used_bytes = parsed.swap_used_mb.map(|mb| mb.saturating_mul(1024 * 1024));
     let memory_pressure = compute_memory_pressure(memory_used_percent, swap_used_bytes);
 
-    let disk_mount = parsed.disk_mount.unwrap_or_else(|| "C:".to_string());
-    let disk_total_bytes = parsed.disk_total_bytes;
-    let disk_available_bytes = parsed.disk_free_bytes;
-    let disk_used_bytes = match (disk_total_bytes, disk_available_bytes) {
-        (Some(t), Some(a)) => Some(t.saturating_sub(a)),
-        _ => None,
-    };
-    let disk_used_percent = match (disk_total_bytes, disk_used_bytes) {
-        (Some(t), Some(u)) if t > 0 => {
-            Some(((u as f64 / t as f64) * 100.0).round().clamp(0.0, 100.0) as u8)
+    let mut disks: Vec<DiskVolumeEntry> = parsed
+        .disks
+        .into_iter()
+        .filter(|d| !d.mount.trim().is_empty() && d.total_bytes > 0)
+        .map(|d| {
+            let mount = d.mount.trim().trim_end_matches('\\').to_string();
+            let used_bytes = d.total_bytes.saturating_sub(d.free_bytes);
+            let used_percent = ((used_bytes as f64 / d.total_bytes as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u8;
+            let label = d
+                .label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            DiskVolumeEntry {
+                mount,
+                label,
+                total_bytes: d.total_bytes,
+                used_bytes,
+                available_bytes: d.free_bytes,
+                used_percent,
+                is_system: d.is_system,
+                removable: d.removable,
+            }
+        })
+        .collect();
+    disks.sort_by(|a, b| {
+        b.is_system
+            .cmp(&a.is_system)
+            .then_with(|| a.mount.cmp(&b.mount))
+    });
+
+    let primary_disk = disks.first().cloned();
+    let disk_mount = primary_disk
+        .as_ref()
+        .map(|d| d.mount.clone())
+        .or(parsed.disk_mount)
+        .unwrap_or_else(|| "C:".to_string());
+    let disk_total_bytes = primary_disk
+        .as_ref()
+        .map(|d| d.total_bytes)
+        .or(parsed.disk_total_bytes);
+    let disk_available_bytes = primary_disk
+        .as_ref()
+        .map(|d| d.available_bytes)
+        .or(parsed.disk_free_bytes);
+    let disk_used_bytes = primary_disk.as_ref().map(|d| d.used_bytes).or_else(|| {
+        match (disk_total_bytes, disk_available_bytes) {
+            (Some(t), Some(a)) => Some(t.saturating_sub(a)),
+            _ => None,
         }
-        _ => None,
-    };
+    });
+    let disk_used_percent = primary_disk.as_ref().map(|d| d.used_percent).or_else(|| {
+        match (disk_total_bytes, disk_used_bytes) {
+            (Some(t), Some(u)) if t > 0 => {
+                Some(((u as f64 / t as f64) * 100.0).round().clamp(0.0, 100.0) as u8)
+            }
+            _ => None,
+        }
+    });
+    if disks.is_empty() {
+        if let (Some(total), Some(used), Some(avail), Some(pct)) = (
+            disk_total_bytes,
+            disk_used_bytes,
+            disk_available_bytes,
+            disk_used_percent,
+        ) {
+            disks.push(DiskVolumeEntry {
+                mount: disk_mount.clone(),
+                label: Some("系统盘".to_string()),
+                total_bytes: total,
+                used_bytes: used,
+                available_bytes: avail,
+                used_percent: pct,
+                is_system: true,
+                removable: false,
+            });
+        }
+    }
 
     let (power_source, charging_state) = match (parsed.battery_percent, parsed.battery_status) {
         (None, _) => (PowerSource::Ac, ChargingState::Desktop),
@@ -1637,6 +1892,7 @@ pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
         disk_used_bytes,
         disk_available_bytes,
         disk_used_percent,
+        disks,
         battery_percent: parsed.battery_percent,
         power_source,
         charging_state,
@@ -1669,6 +1925,25 @@ $ErrorActionPreference = 'SilentlyContinue'
 $cpuName = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0', 'ProcessorNameString', $null)
 $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -Property PercentProcessorTime
 $systemDrive = [Environment]::GetEnvironmentVariable('SystemDrive')
+if (-not $systemDrive) { $systemDrive = 'C:' }
+$disks = @()
+try {
+  foreach ($d in [IO.DriveInfo]::GetDrives()) {
+    if ($d.IsReady -and ($d.DriveType -eq 'Fixed' -or $d.DriveType -eq 'Removable') -and $d.TotalSize -gt 0) {
+      $m = $d.Name.TrimEnd('\')
+      $lbl = ''
+      try { $lbl = $d.VolumeLabel } catch { $lbl = '' }
+      $disks += @{
+        mount = $m
+        label = $lbl
+        total_bytes = [uint64]$d.TotalSize
+        free_bytes = [uint64]$d.AvailableFreeSpace
+        is_system = ($m.Equals($systemDrive, [StringComparison]::OrdinalIgnoreCase))
+        removable = ($d.DriveType -eq 'Removable')
+      }
+    }
+  }
+} catch {}
 $disk = if ($systemDrive) { try { [IO.DriveInfo]::new($systemDrive + '\') } catch {} }
 $memory = try {
   Add-Type -AssemblyName Microsoft.VisualBasic
@@ -1747,6 +2022,7 @@ $out = @{
   disk_mount = $systemDrive
   disk_total_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.TotalSize } else { $null }
   disk_free_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.AvailableFreeSpace } else { $null }
+  disks = $disks
   battery_percent = if ($hasBattery -and $power.BatteryLifePercent -ge 0 -and $power.BatteryLifePercent -le 1) {
     [int]($power.BatteryLifePercent * 100)
   } else { $null }
@@ -1786,7 +2062,12 @@ $out | ConvertTo-Json -Compress -Depth 4
     let text = String::from_utf8_lossy(&out.stdout);
     let now_secs = windows_monotonic_secs();
     let mut guard = windows_delta_tracker().lock().ok();
-    parse_windows_telemetry_json_with_gpu_probes(
+    let win32_cpu_pct = read_windows_system_times().and_then(|(idle, kernel, user)| {
+        guard
+            .as_deref_mut()
+            .and_then(|t| t.sample_cpu_percent(idle, kernel, user))
+    });
+    let mut snap = parse_windows_telemetry_json_with_gpu_probes(
         &text,
         nvidia_gpus,
         fallback_gpu_usage,
@@ -1796,7 +2077,11 @@ $out | ConvertTo-Json -Compress -Depth 4
         cpu_cores,
         running_creative_apps,
         process_probe_limited,
-    )
+    )?;
+    if let Some(pct) = win32_cpu_pct {
+        snap.cpu_usage_percent = Some(pct);
+    }
+    Some(snap)
 }
 
 pub fn collect_system_health() -> SystemHealthSnapshot {
@@ -1855,7 +2140,20 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
         };
         let memory_pressure = compute_memory_pressure(memory_used_percent, swap_used_bytes);
 
-        let (disk_mount, disk_parsed) = if let Some(parsed) =
+        let macos_disks = run_stdout("df", &["-Pk"])
+            .map(|s| parse_macos_df_volumes(&s))
+            .unwrap_or_default();
+        let (disk_mount, disk_parsed) = if let Some(sys) = macos_disks.first() {
+            (
+                sys.mount.clone(),
+                Some(ParsedDiskUsage {
+                    total_bytes: sys.total_bytes,
+                    used_bytes: sys.used_bytes,
+                    available_bytes: sys.available_bytes,
+                    used_percent: sys.used_percent,
+                }),
+            )
+        } else if let Some(parsed) =
             run_stdout("df", &["-Pk", "/System/Volumes/Data"]).and_then(|s| parse_df_pk_output(&s))
         {
             ("/System/Volumes/Data".to_string(), Some(parsed))
@@ -1913,6 +2211,7 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             disk_used_bytes: disk_parsed.as_ref().map(|d| d.used_bytes),
             disk_available_bytes: disk_parsed.as_ref().map(|d| d.available_bytes),
             disk_used_percent: disk_parsed.as_ref().map(|d| d.used_percent),
+            disks: macos_disks,
             battery_percent: battery.battery_percent,
             power_source: battery.power_source,
             charging_state: battery.charging_state,
@@ -1969,6 +2268,7 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             disk_used_bytes: None,
             disk_available_bytes: None,
             disk_used_percent: None,
+            disks: Vec::new(),
             battery_percent: None,
             power_source: PowerSource::Unknown,
             charging_state: ChargingState::Unknown,
@@ -2021,6 +2321,7 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             disk_used_bytes: disk_parsed.as_ref().map(|d| d.used_bytes),
             disk_available_bytes: disk_parsed.as_ref().map(|d| d.available_bytes),
             disk_used_percent: disk_parsed.as_ref().map(|d| d.used_percent),
+            disks: Vec::new(),
             battery_percent: None,
             power_source: PowerSource::Unknown,
             charging_state: ChargingState::Unknown,
@@ -2364,5 +2665,53 @@ Graphics/Displays:
         assert!((second.top_processes[0].cpu_percent - 20.0).abs() < 0.05);
         assert_eq!(second.top_processes[1].name, "Photoshop");
         assert!((second.top_processes[1].cpu_percent - 5.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn parses_multi_disk_volumes_on_windows_and_macos_and_cpu_times_delta() {
+        let win_json = r#"{
+            "cpu_name": "AMD Ryzen 9 9950X3D2",
+            "disks": [
+                {"mount": "D:\\", "label": "软件", "total_bytes": 2000000000000, "free_bytes": 1200000000000, "is_system": false, "removable": false},
+                {"mount": "C:\\", "label": "系统", "total_bytes": 800000000000, "free_bytes": 512000000000, "is_system": true, "removable": false},
+                {"mount": "E:\\", "label": "素材盘", "total_bytes": 4000000000000, "free_bytes": 300000000000, "is_system": false, "removable": true}
+            ]
+        }"#;
+        let snap = parse_windows_telemetry_json(
+            win_json,
+            "2026-12-08T00:00:00Z".into(),
+            32,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(snap.disks.len(), 3);
+        assert_eq!(snap.disks[0].mount, "C:");
+        assert_eq!(snap.disks[0].label.as_deref(), Some("系统"));
+        assert!(snap.disks[0].is_system);
+        assert_eq!(snap.disks[1].mount, "D:");
+        assert_eq!(snap.disks[1].label.as_deref(), Some("软件"));
+        assert_eq!(snap.disks[2].mount, "E:");
+        assert_eq!(snap.disks[2].used_percent, 93);
+        assert!(snap.disks[2].removable);
+
+        let mut tracker = WindowsTelemetryDeltaTracker::default();
+        assert_eq!(tracker.sample_cpu_percent(1000, 1200, 300), None);
+        // +700 idle, +800 kernel, +200 user => total 1000, busy 300 => 30%
+        assert_eq!(tracker.sample_cpu_percent(1700, 2000, 500), Some(30));
+
+        let mac_df = "\
+Filesystem 1024-blocks Used Available Capacity Mounted on
+/dev/disk3s1s1 971350180 12000000 101238180 11% /
+/dev/disk3s5 971350180 845112000 101238180 90% /System/Volumes/Data
+/dev/disk5s1 1953506646 500000000 1453506646 26% /Volumes/Samsung T7
+";
+        let mac_vols = parse_macos_df_volumes(mac_df);
+        assert_eq!(mac_vols.len(), 2);
+        assert_eq!(mac_vols[0].mount, "/System/Volumes/Data");
+        assert!(mac_vols[0].is_system);
+        assert_eq!(mac_vols[1].mount, "/Volumes/Samsung T7");
+        assert_eq!(mac_vols[1].label.as_deref(), Some("Samsung T7"));
+        assert!(mac_vols[1].removable);
     }
 }

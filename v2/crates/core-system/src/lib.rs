@@ -14,5 +14,6 @@ pub use shortcut::{
 };
 pub use telemetry::{
     collect_system_health, probe_running_creative_apps, ChargingState, CreativeCategory,
-    DetectedCreativeApp, GpuKind, GpuTelemetryEntry, PowerSource, SystemHealthSnapshot,
+    DetectedCreativeApp, DiskVolumeEntry, GpuKind, GpuTelemetryEntry, PowerSource,
+    SystemHealthSnapshot,
 };

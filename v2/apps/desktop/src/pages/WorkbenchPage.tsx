@@ -11,6 +11,7 @@ import {
   Cpu,
   ExternalLink,
   FileUp,
+  HardDrive,
   Hourglass,
   Layers,
   Monitor,
@@ -251,6 +252,26 @@ export function WorkbenchPage({
   const gpuArch = systemHealth?.gpu_architecture ?? "unknown";
   const hasDiscreteGpu =
     Boolean(primaryGpu) && (gpuArch === "discrete" || gpuArch === "hybrid");
+  const disks = systemHealth?.disks ?? [];
+  const totalAvailableAllDisks = useMemo(
+    () => disks.reduce((sum, d) => sum + d.available_bytes, 0),
+    [disks]
+  );
+  const totalCapacityAllDisks = useMemo(
+    () => disks.reduce((sum, d) => sum + d.total_bytes, 0),
+    [disks]
+  );
+  const allDisksUsedPct =
+    totalCapacityAllDisks > 0
+      ? Math.min(
+          100,
+          Math.round(
+            ((totalCapacityAllDisks - totalAvailableAllDisks) /
+              totalCapacityAllDisks) *
+              100
+          )
+        )
+      : diskPct;
   const vramPct =
     primaryGpu?.vram_used_bytes != null &&
     primaryGpu?.vram_total_bytes != null &&
@@ -289,7 +310,14 @@ export function WorkbenchPage({
     if (systemHealth?.memory_pressure === "critical") {
       alerts.push(`内存压力偏高（${memPct}%）`);
     }
-    if (diskPct >= 90) {
+    if (disks.length > 0) {
+      for (const d of disks) {
+        if (d.used_percent >= 90) {
+          const title = d.label ? `${d.label} (${d.mount})` : d.mount;
+          alerts.push(`${title} 可用空间不足（已用 ${d.used_percent}%）`);
+        }
+      }
+    } else if (diskPct >= 90) {
       alerts.push(`系统盘可用空间不足（已用 ${diskPct}%）`);
     }
     return alerts;
@@ -297,6 +325,7 @@ export function WorkbenchPage({
     cpuPct,
     memPct,
     diskPct,
+    disks,
     vramPct,
     primaryGpu?.temperature_celsius,
     systemHealth?.memory_pressure,
@@ -529,7 +558,13 @@ export function WorkbenchPage({
           {/* Storage */}
           <div className="apple-group-padded p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11.5px] text-[var(--ink-secondary)]">储存空间</span>
+              <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                {disks.length > 1
+                  ? `全部磁盘 (${disks.length})`
+                  : systemHealth?.disk_mount && systemHealth.platform === "windows"
+                    ? `储存 (${systemHealth.disk_mount})`
+                    : "储存空间"}
+              </span>
               <button
                 type="button"
                 onClick={() => setWorkbenchMode("cleaner")}
@@ -540,24 +575,30 @@ export function WorkbenchPage({
               </button>
             </div>
             <p className="tabular-nums mt-2 text-[20px] font-semibold tracking-tight text-[var(--ink-primary)]">
-              {systemHealth?.disk_available_bytes != null
-                ? formatBytesGB(systemHealth.disk_available_bytes)
-                : "--"}
+              {disks.length > 1
+                ? formatBytesGB(totalAvailableAllDisks)
+                : systemHealth?.disk_available_bytes != null
+                  ? formatBytesGB(systemHealth.disk_available_bytes)
+                  : "--"}
             </p>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-pill-search)]">
               <div
                 className="h-full rounded-full transition-all duration-300"
                 style={{
-                  width: `${Math.min(100, diskPct)}%`,
+                  width: `${Math.min(100, disks.length > 1 ? allDisksUsedPct : diskPct)}%`,
                   background:
-                    diskPct >= 85 ? "var(--apple-orange)" : "#30B0C7",
+                    (disks.length > 1 ? allDisksUsedPct : diskPct) >= 85
+                      ? "var(--apple-orange)"
+                      : "#30B0C7",
                 }}
               />
             </div>
             <p className="tabular-nums mt-1.5 truncate text-[11px] text-[var(--ink-muted)]">
-              {systemHealth?.disk_used_percent != null
-                ? `可用 · 已用 ${systemHealth.disk_used_percent}%`
-                : "等待采集"}
+              {disks.length > 1
+                ? `总可用 / ${formatBytesGB(totalCapacityAllDisks)} · 已用 ${allDisksUsedPct}%`
+                : systemHealth?.disk_used_percent != null
+                  ? `可用 · 已用 ${systemHealth.disk_used_percent}%`
+                  : "等待采集"}
             </p>
           </div>
 
@@ -696,6 +737,65 @@ export function WorkbenchPage({
                     : "64 位注册表/驱动显存识别，突破 4 GB WMI 上限"}
                 </p>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Multi-Disk / Volume Breakdown Strip (when multiple drives/partitions are present) */}
+        {disks.length > 1 && (
+          <div className="apple-group-padded space-y-2.5 p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-secondary)]">
+                <HardDrive className="h-3.5 w-3.5 text-[#30B0C7]" strokeWidth={1.9} />
+                <span>全部硬盘与分区（{disks.length}）</span>
+              </span>
+              <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">
+                总计 {formatBytesGB(totalCapacityAllDisks)} · 总可用{" "}
+                {formatBytesGB(totalAvailableAllDisks)}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {disks.map((d) => {
+                const displayName =
+                  d.label && d.label !== d.mount
+                    ? `${d.label} (${d.mount})`
+                    : d.mount;
+                return (
+                  <div
+                    key={d.mount}
+                    className="rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-canvas)] px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                        {displayName}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-[var(--bg-pill-search)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                        {d.is_system ? "系统盘" : d.removable ? "外置盘" : "数据盘"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-pill-search)]">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, d.used_percent)}%`,
+                          background:
+                            d.used_percent >= 92
+                              ? "var(--apple-red)"
+                              : d.used_percent >= 85
+                                ? "var(--apple-orange)"
+                                : "#30B0C7",
+                        }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[11px] tabular-nums text-[var(--ink-muted)]">
+                      <span>可用 {formatBytesGB(d.available_bytes)}</span>
+                      <span>
+                        {formatBytesGB(d.total_bytes)} · {d.used_percent}%
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

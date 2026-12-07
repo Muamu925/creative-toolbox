@@ -42,6 +42,17 @@ export interface GpuTelemetryEntry {
   driver_version?: string | null;
 }
 
+export interface DiskVolumeEntry {
+  mount: string;
+  label?: string | null;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  used_percent: number;
+  is_system: boolean;
+  removable: boolean;
+}
+
 export interface DesktopShortcutStatus {
   supported: boolean;
   exists: boolean;
@@ -80,6 +91,7 @@ export interface SystemHealthSnapshot {
   disk_used_bytes?: number | null;
   disk_available_bytes?: number | null;
   disk_used_percent?: number | null;
+  disks?: DiskVolumeEntry[];
   battery_percent?: number | null;
   power_source: PowerSource;
   charging_state: ChargingState;
