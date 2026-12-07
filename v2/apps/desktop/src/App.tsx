@@ -266,6 +266,7 @@ export default function App() {
   const [autosaveSnapshot, setAutosaveSnapshot] =
     useState<AutosaveSnapshot | null>(null);
   const [autosaveLoading, setAutosaveLoading] = useState(false);
+  const autosaveInFlight = useRef(false);
   const [fontShelf, setFontShelf] = useState<FontShelfSnapshot | null>(null);
   const [aipBridgeStatus, setAipBridgeStatus] =
     useState<AipBridgeStatus | null>(null);
@@ -418,17 +419,32 @@ export default function App() {
     }
   }, []);
 
-  const refreshAutosave = useCallback(async () => {
-    setAutosaveLoading(true);
-    try {
-      const snap = await getAutosaveStatus();
-      setAutosaveSnapshot(snap);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "读取自动保存状态失败");
-    } finally {
-      setAutosaveLoading(false);
-    }
-  }, [notify]);
+  const runAutosave = useCallback(
+    async (
+      request: () => Promise<AutosaveSnapshot>,
+      errorMessage: string,
+      successMessage?: string
+    ) => {
+      if (autosaveInFlight.current) return;
+      autosaveInFlight.current = true;
+      setAutosaveLoading(true);
+      try {
+        setAutosaveSnapshot(await request());
+        if (successMessage) notify(successMessage);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : errorMessage);
+      } finally {
+        autosaveInFlight.current = false;
+        setAutosaveLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const refreshAutosave = useCallback(
+    () => runAutosave(getAutosaveStatus, "读取自动保存状态失败"),
+    [runAutosave]
+  );
 
   const refreshDiscovery = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -460,7 +476,6 @@ export default function App() {
         linked,
         health,
         act,
-        autosave,
         fonts,
         bridge,
         asstCfg,
@@ -475,7 +490,6 @@ export default function App() {
         detectLinkedAccountTools(),
         getSystemHealth(),
         getActivityDashboard(),
-        getAutosaveStatus(),
         getFontShelf(true),
         getAipBridgeStatus(),
         getAssistantConfig(),
@@ -492,7 +506,6 @@ export default function App() {
       setLinkedTools(linked);
       setSystemHealth(health);
       setActivity(act);
-      setAutosaveSnapshot(autosave);
       setFontShelf(fonts);
       setAipBridgeStatus(bridge);
       setAssistantConfig(asstCfg);
@@ -507,6 +520,10 @@ export default function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    void refreshAutosave();
+  }, [refreshAutosave]);
 
   // Periodic 60-second system telemetry & creative activity heartbeat (desktop only)
   useEffect(() => {
@@ -628,44 +645,26 @@ export default function App() {
   };
 
   // Autosave handlers
-  const handleToggleAutosaveVerify = async (
+  const handleToggleAutosaveVerify = (
     doc: AutosaveDocumentView,
     verified: boolean
-  ) => {
-    try {
-      const updated = await markAutosaveReopenVerified(
-        doc.path,
-        doc.disk_modified_at ?? doc.file_modified_at ?? null,
-        verified
-      );
-      setAutosaveSnapshot(updated);
-      notify(verified ? `已标记「${doc.file_name}」重开核验` : "已撤销重开核验");
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "更新核验状态失败");
-    }
-  };
+  ) => runAutosave(
+    () => markAutosaveReopenVerified(doc.path, doc.disk_modified_at ?? null, verified),
+    "更新核验状态失败",
+    verified ? `已标记「${doc.file_name}」重开核验` : "已撤销重开核验"
+  );
 
-  const handleSaveAutosaveGuardConfig = async (
+  const handleSaveAutosaveGuardConfig = (
     enabled: boolean,
     intervalMinutes: number,
     onlySavedDocuments: boolean
-  ) => {
-    try {
-      const updated = await saveAutosaveGuardConfig(
-        enabled,
-        intervalMinutes,
-        onlySavedDocuments
-      );
-      setAutosaveSnapshot(updated);
-      notify(
-        enabled
-          ? `自动保存守护已设为每 ${intervalMinutes} 分钟（15 秒内热同步至 Illustrator）`
-          : "已暂停 Illustrator 原生自动保存守护"
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "更新自动保存配置失败");
-    }
-  };
+  ) => runAutosave(
+    () => saveAutosaveGuardConfig(enabled, intervalMinutes, onlySavedDocuments),
+    "更新自动保存配置失败",
+    enabled
+      ? `已保存守护周期，每 ${intervalMinutes} 分钟`
+      : "已保存暂停守护设置"
+  );
 
   const handleToggleTelemetryHud = async () => {
     try {

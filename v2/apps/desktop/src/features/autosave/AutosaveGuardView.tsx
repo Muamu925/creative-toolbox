@@ -7,13 +7,14 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { AppleIconBadge } from "../../components/AppleIconBadge";
 import { AppleSwitch } from "../../components/AppleSwitch";
 import { SegmentedTabs } from "../../components/SegmentedTabs";
 import type { AutosaveDocumentView, AutosaveSnapshot } from "../../lib/autosave";
 
 interface AutosaveGuardViewProps {
+  platform?: string;
   snapshot: AutosaveSnapshot | null;
   loading: boolean;
   onRefresh: () => void;
@@ -60,7 +61,7 @@ function evidenceBadge(doc: AutosaveDocumentView): {
   }
   if (doc.status === "updated") {
     return {
-      label: "L2 磁盘已更新",
+      label: doc.disk_exists ? "L2 磁盘已更新" : "L2 曾观察到写入",
       className:
         "bg-[var(--apple-blue-soft)] text-[var(--apple-blue-ink)] ring-1 ring-[var(--apple-blue-border)]",
     };
@@ -85,6 +86,7 @@ function evidenceBadge(doc: AutosaveDocumentView): {
 }
 
 export function AutosaveGuardView({
+  platform,
   snapshot,
   loading,
   onRefresh,
@@ -100,16 +102,16 @@ export function AutosaveGuardView({
   };
   const heartbeat = snapshot?.plugin_heartbeat ?? null;
 
-  const docs = useMemo(() => {
-    const list = snapshot?.documents ?? [];
-    if (filter === "verified") return list.filter((d) => d.reopen_verified);
-    if (filter === "attention") {
-      return list.filter(
-        (d) => !d.reopen_verified && (d.status === "unconfirmed" || !d.disk_exists)
-      );
-    }
-    return list;
-  }, [snapshot, filter]);
+  const allDocs = snapshot?.documents ?? [];
+  const attentionDocs = allDocs.filter(
+    (doc) => !doc.disk_exists || doc.status === "requested" || doc.status === "unconfirmed"
+  );
+  const docs =
+    filter === "attention"
+      ? attentionDocs
+      : filter === "verified"
+        ? allDocs.filter((doc) => doc.reopen_verified)
+        : allDocs;
 
   const summary = snapshot?.summary ?? {
     total: 0,
@@ -121,73 +123,88 @@ export function AutosaveGuardView({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" aria-busy={loading}>
       {/* Native Illustrator Autosave Guard Policy */}
-      <section className="space-y-2">
-        <div className="flex items-center justify-between px-2">
-          <h2 className="text-[12px] font-semibold text-[var(--ink-secondary)]">
-            Illustrator 原生自动保存守护
-          </h2>
-          <span className="tabular-nums text-[11.5px] text-[var(--ink-muted)]">
-            {heartbeat && heartbeat.last_tick_ts > 0
-              ? `宿主心跳 ${formatUnixTime(heartbeat.last_tick_ts)} · 累计 ${heartbeat.save_count} 次`
-              : "修改后 15 秒内自动同步至插件"}
-          </span>
-        </div>
-        <div className="apple-group">
-          <div className="apple-row justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <AppleIconBadge icon={ShieldCheck} tone="green" size="md" />
-              <div>
-                <p className="text-[13px] font-medium text-[var(--ink-primary)]">
-                  开启定时静默保存
-                </p>
-                <p className="text-[11.5px] text-[var(--ink-secondary)]">
-                  仅对已落盘且有修改的文档生效，不弹窗打断未命名草稿
-                </p>
-              </div>
-            </div>
-            <AppleSwitch
-              checked={guardCfg.enabled}
-              onChange={(next) =>
-                onSaveGuardConfig(
-                  next,
-                  guardCfg.interval_minutes,
-                  guardCfg.only_saved_documents
-                )
-              }
-              ariaLabel="开启 Illustrator 原生自动保存守护"
-            />
-          </div>
-
-          <div className="apple-row justify-between gap-4">
-            <span className="flex items-center gap-3">
-              <AppleIconBadge icon={Clock} tone="blue" size="md" />
-              <span className="text-[13px] font-medium text-[var(--ink-primary)]">
-                自动保存周期
-              </span>
+      {platform === "macos" && (
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-2">
+            <h2 className="text-[12px] font-semibold text-[var(--ink-secondary)]">
+              Illustrator 原生自动保存守护
+            </h2>
+            <span className="tabular-nums text-[11.5px] text-[var(--ink-muted)]">
+              {heartbeat && heartbeat.last_tick_ts > 0
+                ? `上次宿主心跳 ${formatUnixTime(heartbeat.last_tick_ts)} · 累计 ${heartbeat.save_count} 次`
+                : "等待 Illustrator 插件心跳"}
             </span>
-            <SegmentedTabs
-              id="autosave-interval-select"
-              size="sm"
-              value={String(guardCfg.interval_minutes)}
-              onChange={(v) =>
-                onSaveGuardConfig(
-                  guardCfg.enabled,
-                  Number(v),
-                  guardCfg.only_saved_documents
-                )
-              }
-              options={[
-                { id: "3", label: "3 分钟" },
-                { id: "5", label: "5 分钟" },
-                { id: "10", label: "10 分钟" },
-                { id: "15", label: "15 分钟" },
-              ]}
-            />
+          </div>
+          <div className="apple-group">
+            <div className="apple-row justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <AppleIconBadge icon={ShieldCheck} tone="green" size="md" />
+                <div>
+                  <p className="text-[13px] font-medium text-[var(--ink-primary)]">
+                    开启定时静默保存
+                  </p>
+                  <p className="text-[11.5px] text-[var(--ink-secondary)]">
+                    仅对已落盘且有修改的文档生效，不弹窗打断未命名草稿
+                  </p>
+                </div>
+              </div>
+              <AppleSwitch
+                checked={guardCfg.enabled}
+                disabled={loading || !snapshot}
+                onChange={(next) =>
+                  onSaveGuardConfig(
+                    next,
+                    guardCfg.interval_minutes,
+                    guardCfg.only_saved_documents
+                  )
+                }
+                ariaLabel="开启 Illustrator 原生自动保存守护"
+              />
+            </div>
+
+            <div className="apple-row justify-between gap-4">
+              <span className="flex items-center gap-3">
+                <AppleIconBadge icon={Clock} tone="blue" size="md" />
+                <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+                  自动保存周期
+                </span>
+              </span>
+              <SegmentedTabs
+                id="autosave-interval-select"
+                size="sm"
+                disabled={loading || !snapshot}
+                value={String(guardCfg.interval_minutes)}
+                onChange={(v) =>
+                  onSaveGuardConfig(
+                    guardCfg.enabled,
+                    Number(v),
+                    guardCfg.only_saved_documents
+                  )
+                }
+                options={[
+                  { id: "3", label: "3 分钟" },
+                  { id: "5", label: "5 分钟" },
+                  { id: "10", label: "10 分钟" },
+                  { id: "15", label: "15 分钟" },
+                ]}
+              />
+            </div>
+          </div>
+        </section>
+      )}
+      {platform === "windows" && (
+        <div className="apple-group-padded flex items-center gap-3 p-4">
+          <AppleIconBadge icon={ShieldCheck} tone="green" size="md" />
+          <div>
+            <h2 className="text-[13px] font-medium text-[var(--ink-primary)]">Windows 自动保存</h2>
+            <p className="text-[12px] text-[var(--ink-secondary)]">
+              请在独立的 Autosave Lite 中设置保存规则。这里显示兼容的保存历史和重开核验记录。
+            </p>
           </div>
         </div>
-      </section>
+      )}
 
       {/* Top Action & Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -200,7 +217,7 @@ export function AutosaveGuardView({
             { id: "all", label: `全部 (${summary.total})` },
             {
               id: "attention",
-              label: `待确认 (${summary.unconfirmed})`,
+              label: `待确认 (${attentionDocs.length})`,
             },
             {
               id: "verified",
@@ -293,15 +310,18 @@ export function AutosaveGuardView({
         </div>
 
         <div className="apple-group">
-          {!snapshot?.index_exists && docs.length === 0 ? (
+          {!snapshot ? (
+            <div className="apple-row justify-center py-8 text-[13px] text-[var(--ink-muted)]">
+              {loading ? "正在读取保存历史…" : "请刷新以读取保存历史"}
+            </div>
+          ) : !snapshot.index_exists && !snapshot.warning ? (
             <div className="apple-row flex-col items-center justify-center gap-2 py-10 text-center">
               <AppleIconBadge icon={ShieldCheck} tone="green" size="lg" />
               <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
                 未检测到 Autosave Lite 历史索引
               </p>
               <p className="max-w-[420px] font-mono text-[11.5px] text-[var(--ink-muted)]">
-                {snapshot?.index_path ??
-                  "~/Library/Application Support/AutosaveLite/DocumentHistory/index.json"}
+                {snapshot.index_path}
               </p>
             </div>
           ) : docs.length === 0 ? (
@@ -311,6 +331,8 @@ export function AutosaveGuardView({
           ) : (
             docs.map((doc) => {
               const badge = evidenceBadge(doc);
+              const canVerify =
+                doc.status === "updated" && doc.disk_exists && doc.disk_modified_at != null;
               return (
                 <div
                   key={doc.path}
@@ -346,18 +368,21 @@ export function AutosaveGuardView({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onToggleVerify(doc, !doc.reopen_verified)}
-                    className={`apple-btn h-7 shrink-0 px-3 text-[12px] ${
-                      doc.reopen_verified
-                        ? "apple-btn-secondary"
-                        : "apple-btn-primary"
-                    }`}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.9} />
-                    <span>{doc.reopen_verified ? "撤销核验" : "标记已核验"}</span>
-                  </button>
+                  {(doc.reopen_verified || canVerify) && (
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => onToggleVerify(doc, !doc.reopen_verified)}
+                      className={`apple-btn h-7 shrink-0 px-3 text-[12px] ${
+                        doc.reopen_verified
+                          ? "apple-btn-secondary"
+                          : "apple-btn-primary"
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      <span>{doc.reopen_verified ? "撤销核验" : "标记已核验"}</span>
+                    </button>
+                  )}
                 </div>
               );
             })

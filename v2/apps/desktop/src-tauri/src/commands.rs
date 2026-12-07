@@ -184,6 +184,7 @@ impl From<AutosaveError> for ApiError {
         match e {
             AutosaveError::State(err) => Self::new("state_io", err),
             AutosaveError::InvalidPath(msg) => Self::new("invalid_input", msg),
+            AutosaveError::StaleEvidence => Self::new("stale_evidence", e),
         }
     }
 }
@@ -1131,15 +1132,18 @@ pub async fn save_rest_reminder_settings(
 
 // ── Autosave Guard (Read-Only Adapter + Reopen Verification) ────────────────
 
+fn autosave_snapshot(ctx: &AppContext, verifications: &AutosaveVerificationState) -> AutosaveSnapshot {
+    let mut snapshot = inspect_autosave_index(&autosave_default_index_path(), verifications);
+    attach_autosave_bridge_state(&mut snapshot, &ctx.data_dir);
+    snapshot
+}
+
 #[tauri::command]
 pub async fn get_autosave_status(ctx: Context<'_>) -> Result<AutosaveSnapshot> {
     let ctx = Arc::clone(&ctx);
     blocking(move || {
         let verifications = lock(&ctx.autosave_verifications)?.clone();
-        let index_path = autosave_default_index_path();
-        let mut snap = inspect_autosave_index(&index_path, &verifications);
-        attach_autosave_bridge_state(&mut snap, &ctx.data_dir);
-        Ok(snap)
+        Ok(autosave_snapshot(&ctx, &verifications))
     })
     .await
 }
@@ -1151,6 +1155,12 @@ pub async fn save_autosave_guard_config(
     interval_minutes: u32,
     only_saved_documents: Option<bool>,
 ) -> Result<AutosaveSnapshot> {
+    if !cfg!(target_os = "macos") {
+        return Err(ApiError::new(
+            "unsupported_platform",
+            "Illustrator 原生保存守护仅支持 macOS，请在独立的 Autosave Lite 中设置 Windows 自动保存",
+        ));
+    }
     let ctx = Arc::clone(&ctx);
     blocking(move || {
         save_autosave_guard_bridge_config(
@@ -1160,10 +1170,7 @@ pub async fn save_autosave_guard_config(
             only_saved_documents.unwrap_or(true),
         )?;
         let verifications = lock(&ctx.autosave_verifications)?.clone();
-        let index_path = autosave_default_index_path();
-        let mut snap = inspect_autosave_index(&index_path, &verifications);
-        attach_autosave_bridge_state(&mut snap, &ctx.data_dir);
-        Ok(snap)
+        Ok(autosave_snapshot(&ctx, &verifications))
     })
     .await
 }
@@ -1179,12 +1186,17 @@ pub async fn mark_autosave_reopen_verified(
     blocking(move || {
         let mut guard = lock(&ctx.autosave_verifications)?;
         let mut next = guard.clone();
-        set_autosave_reopen_verified(&mut next, &doc_path, observed_mtime, verified)?;
+        set_autosave_reopen_verified(
+            &mut next,
+            &autosave_default_index_path(),
+            &doc_path,
+            observed_mtime,
+            verified,
+        )?;
         save_autosave_verifications(&ctx.data_dir, &next)?;
         *guard = next.clone();
         drop(guard);
-        let index_path = autosave_default_index_path();
-        Ok(inspect_autosave_index(&index_path, &next))
+        Ok(autosave_snapshot(&ctx, &next))
     })
     .await
 }

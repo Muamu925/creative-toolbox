@@ -11,6 +11,7 @@ interface SegmentedTabsProps {
   value: string;
   onChange: (value: string) => void;
   size?: "sm" | "md";
+  disabled?: boolean;
 }
 
 /**
@@ -22,6 +23,7 @@ export function SegmentedTabs({
   value,
   onChange,
   size = "md",
+  disabled = false,
 }: SegmentedTabsProps) {
   return (
     <LayoutGroup id={id}>
@@ -37,8 +39,9 @@ export function SegmentedTabs({
               type="button"
               role="tab"
               aria-selected={active}
+              disabled={disabled}
               onClick={() => onChange(opt.id)}
-              className={`relative rounded-full font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] ${
+              className={`relative rounded-full font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--apple-blue)] disabled:opacity-50 ${
                 size === "sm"
                   ? "px-2.5 py-1 text-[11.5px]"
                   : "px-3.5 py-1 text-[12.5px]"

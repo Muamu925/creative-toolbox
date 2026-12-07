@@ -15,6 +15,8 @@ pub enum AutosaveError {
     State(#[from] core_plugin::StateError),
     #[error("文档路径无效：{0}")]
     InvalidPath(String),
+    #[error("当前文件与待核验的保存记录不符，请刷新状态后重开文档")]
+    StaleEvidence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +283,7 @@ pub fn attach_bridge_state(snapshot: &mut AutosaveSnapshot, data_dir: &Path) {
 
 pub fn mark_reopen_verified(
     state: &mut AutosaveVerificationState,
+    index_path: &Path,
     doc_path: &str,
     observed_mtime: Option<f64>,
     verified: bool,
@@ -290,6 +293,16 @@ pub fn mark_reopen_verified(
         return Err(AutosaveError::InvalidPath("路径不能为空".to_string()));
     }
     if verified {
+        let snapshot = inspect_autosave_index(index_path, state);
+        let valid = snapshot.documents.iter().any(|doc| {
+            doc.path == trimmed
+                && doc.status == WriteStatus::Updated
+                && doc.disk_exists
+                && mtimes_match(doc.disk_modified_at, observed_mtime)
+        });
+        if !valid {
+            return Err(AutosaveError::StaleEvidence);
+        }
         state.verifications.insert(
             trimmed.to_string(),
             VerificationRecord {
@@ -618,6 +631,7 @@ mod tests {
         // Mark reopen-verified with matching mtime -> rises to level 3
         mark_reopen_verified(
             &mut verifications,
+            &index_path,
             doc_file.to_str().unwrap(),
             disk_mtime,
             true,
@@ -632,19 +646,50 @@ mod tests {
         let missing = inspect_autosave_index(&index_path, &verifications);
         assert_eq!(missing.documents[1].evidence_level, 2);
         assert!(!missing.documents[1].disk_exists);
+        assert!(matches!(
+            mark_reopen_verified(
+                &mut verifications,
+                &index_path,
+                doc_file.to_str().unwrap(),
+                disk_mtime,
+                true,
+            ),
+            Err(AutosaveError::StaleEvidence)
+        ));
         fs::write(&doc_file, b"new revision").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&doc_file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1733500200))
+            .unwrap();
+        let rewritten = inspect_autosave_index(&index_path, &verifications);
+        assert_eq!(rewritten.summary.reopen_verified, 0);
+        assert_eq!(rewritten.documents[1].evidence_level, 2);
 
-        // Stale verification (different mtime) must NOT claim level 3
+        let unchanged = verifications.clone();
+        assert!(matches!(
+            mark_reopen_verified(
+                &mut verifications,
+                &index_path,
+                doc_file.to_str().unwrap(),
+                disk_mtime,
+                true,
+            ),
+            Err(AutosaveError::StaleEvidence)
+        ));
+        assert_eq!(unchanged, verifications);
+        // Revocation still works if the history provider or document is unavailable.
+        fs::remove_file(&index_path).unwrap();
         mark_reopen_verified(
             &mut verifications,
+            &index_path,
             doc_file.to_str().unwrap(),
-            disk_mtime.map(|m| m - 120.0),
-            true,
+            None,
+            false,
         )
         .unwrap();
-        let snap3 = inspect_autosave_index(&index_path, &verifications);
-        assert_eq!(snap3.summary.reopen_verified, 0);
-        assert_eq!(snap3.documents[1].evidence_level, 2);
+        assert!(verifications.verifications.is_empty());
     }
 
     #[test]

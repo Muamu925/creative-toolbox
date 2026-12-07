@@ -108,6 +108,7 @@ export function DesignHubPage({
       >
         {subTab === "autosave" && (
           <AutosaveGuardView
+            platform={platform}
             snapshot={autosaveSnapshot}
             loading={autosaveLoading}
             onRefresh={onRefreshAutosave}
