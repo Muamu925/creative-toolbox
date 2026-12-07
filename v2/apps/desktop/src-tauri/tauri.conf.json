@@ -32,6 +32,13 @@
     "active": true,
     "targets": "all",
     "macOS": { "signingIdentity": "-" },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    },
     "resources": {
       "../../../docs/": "docs/",
       "../../../plugins/": "plugins/",

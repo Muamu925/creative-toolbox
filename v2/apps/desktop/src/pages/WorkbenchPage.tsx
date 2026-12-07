@@ -4,13 +4,16 @@ import {
   ArrowRight,
   BatteryCharging,
   Box,
+  CheckCircle2,
   ChevronsUpDown,
   ChevronRight,
   Coffee,
   Cpu,
+  ExternalLink,
   FileUp,
   Hourglass,
   Layers,
+  Monitor,
   PenTool,
   RefreshCw,
   Search,
@@ -21,16 +24,19 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { AppleIconBadge } from "../components/AppleIconBadge";
 import { AppleSwitch } from "../components/AppleSwitch";
 import { PluginCard } from "../components/PluginCard";
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import {
+  createDesktopShortcut,
   formatBytesGB,
   formatDurationChinese,
+  getDesktopShortcutStatus,
   type ActivityDashboardSnapshot,
   type CreativeCategory,
+  type DesktopShortcutStatus,
   type SystemHealthSnapshot,
 } from "../lib/system";
 import { pickFilesDialog } from "../lib/tauri";
@@ -147,6 +153,36 @@ export function WorkbenchPage({
     "overview" | "cleaner" | "maintenance"
   >("overview");
   const [query, setQuery] = useState("");
+  const [shortcutStatus, setShortcutStatus] =
+    useState<DesktopShortcutStatus | null>(null);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+
+  useEffect(() => {
+    void getDesktopShortcutStatus()
+      .then(setShortcutStatus)
+      .catch(() => {});
+  }, [workbenchMode]);
+
+  const handleQuickCreateShortcut = async () => {
+    if (shortcutStatus?.exists) {
+      setWorkbenchMode("maintenance");
+      return;
+    }
+    setShortcutBusy(true);
+    try {
+      const next = await createDesktopShortcut();
+      setShortcutStatus(next);
+      onNotify(
+        next.shortcut_path
+          ? `已添加桌面快捷方式：${next.shortcut_path}`
+          : "已创建桌面快捷方式"
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "创建桌面快捷方式失败");
+    } finally {
+      setShortcutBusy(false);
+    }
+  };
 
   const enabledPlugins = useMemo(
     () => plugins.filter((p) => p.enabled),
@@ -211,11 +247,44 @@ export function WorkbenchPage({
   const diskPct = systemHealth?.disk_used_percent ?? 0;
   const memPct = systemHealth?.memory_used_percent ?? 0;
   const cpuPct = systemHealth?.cpu_usage_percent ?? 0;
+  const primaryGpu = systemHealth?.primary_gpu ?? null;
+  const gpuArch = systemHealth?.gpu_architecture ?? "unknown";
+  const hasDiscreteGpu =
+    Boolean(primaryGpu) && (gpuArch === "discrete" || gpuArch === "hybrid");
+  const vramPct =
+    primaryGpu?.vram_used_bytes != null &&
+    primaryGpu?.vram_total_bytes != null &&
+    primaryGpu.vram_total_bytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (primaryGpu.vram_used_bytes / primaryGpu.vram_total_bytes) * 100
+          )
+        )
+      : null;
+  const secondaryGpus = useMemo(
+    () =>
+      (systemHealth?.gpus ?? []).filter(
+        (g) => g.kind !== "virtual" && g.name !== primaryGpu?.name
+      ),
+    [systemHealth?.gpus, primaryGpu?.name]
+  );
 
   const healthAlerts = useMemo(() => {
     const alerts: string[] = [];
     if (cpuPct >= 85) {
       alerts.push(`处理器高负载（${cpuPct}%）`);
+    }
+    if (
+      primaryGpu?.temperature_celsius != null &&
+      primaryGpu.temperature_celsius >= 88
+    ) {
+      alerts.push(
+        `显卡温度偏高（${primaryGpu.temperature_celsius.toFixed(0)}°C）`
+      );
+    }
+    if (vramPct != null && vramPct >= 92) {
+      alerts.push(`独立显存接近耗尽（已用 ${vramPct}%）`);
     }
     if (systemHealth?.memory_pressure === "critical") {
       alerts.push(`内存压力偏高（${memPct}%）`);
@@ -224,7 +293,14 @@ export function WorkbenchPage({
       alerts.push(`系统盘可用空间不足（已用 ${diskPct}%）`);
     }
     return alerts;
-  }, [cpuPct, memPct, diskPct, systemHealth?.memory_pressure]);
+  }, [
+    cpuPct,
+    memPct,
+    diskPct,
+    vramPct,
+    primaryGpu?.temperature_celsius,
+    systemHealth?.memory_pressure,
+  ]);
 
   // Weekly chart scale (at least 1 hour so zero-state stays clean)
   const weeklyMaxSecs = Math.max(
@@ -261,6 +337,38 @@ export function WorkbenchPage({
           ]}
         />
         <div className="flex items-center gap-2">
+          {shortcutStatus?.supported && (
+            <button
+              type="button"
+              disabled={shortcutBusy}
+              onClick={() => void handleQuickCreateShortcut()}
+              title={
+                shortcutStatus.exists
+                  ? "桌面快捷方式已创建，点击前往管理"
+                  : "在桌面创建创作工具箱 v2 快捷方式"
+              }
+              className="apple-btn apple-btn-secondary h-8 px-3 text-[12px]"
+            >
+              {shortcutStatus.exists ? (
+                <CheckCircle2
+                  className="h-3.5 w-3.5 text-[var(--apple-green)]"
+                  strokeWidth={2}
+                />
+              ) : (
+                <ExternalLink
+                  className="h-3.5 w-3.5 text-[var(--apple-blue)]"
+                  strokeWidth={1.9}
+                />
+              )}
+              <span>
+                {shortcutBusy
+                  ? "创建中..."
+                  : shortcutStatus.exists
+                    ? "已在桌面"
+                    : "添加到桌面"}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleTelemetryHud}
@@ -331,6 +439,13 @@ export function WorkbenchPage({
                 {systemHealth.perf_cores && systemHealth.eff_cores
                   ? ` · ${systemHealth.perf_cores}P + ${systemHealth.eff_cores}E`
                   : ""}
+                {gpuArch === "unified" && primaryGpu?.core_count
+                  ? ` · ${primaryGpu.core_count} 核 GPU · 统一内存`
+                  : gpuArch === "unified"
+                    ? " · 统一内存"
+                    : hasDiscreteGpu
+                      ? " · CPU / GPU 独立监测"
+                      : ""}
               </span>
             )}
           </div>
@@ -368,9 +483,9 @@ export function WorkbenchPage({
             </div>
             <p className="tabular-nums mt-1.5 truncate text-[11px] text-[var(--ink-muted)]">
               {systemHealth
-                ? `${systemHealth.cpu_cores} 核 · 负载 ${
-                    systemHealth.load_avg_1m?.toFixed(2) ?? "--"
-                  }`
+                ? systemHealth.load_avg_1m != null
+                  ? `${systemHealth.cpu_cores} 核 · 负载 ${systemHealth.load_avg_1m.toFixed(2)}`
+                  : `${systemHealth.cpu_cores} 线程 · 独立 CPU`
                 : "等待采集"}
             </p>
           </div>
@@ -378,7 +493,9 @@ export function WorkbenchPage({
           {/* Memory */}
           <div className="apple-group-padded p-3.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11.5px] text-[var(--ink-secondary)]">内存</span>
+              <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                {gpuArch === "unified" ? "统一内存" : "系统内存"}
+              </span>
               <AppleIconBadge icon={Activity} tone="indigo" size="sm" />
             </div>
             <p className="tabular-nums mt-2 text-[20px] font-semibold tracking-tight text-[var(--ink-primary)]">
@@ -478,23 +595,145 @@ export function WorkbenchPage({
           </div>
         </div>
 
+        {/* Dedicated Discrete GPU Telemetry Card (Windows / Dual-GPU Workstations) */}
+        {hasDiscreteGpu && primaryGpu && (
+          <div className="apple-group-padded space-y-3 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <AppleIconBadge icon={Monitor} tone="orange" size="sm" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                      {primaryGpu.name}
+                    </span>
+                    <span className="rounded-full bg-[var(--apple-orange-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--apple-orange)]">
+                      {gpuArch === "hybrid"
+                        ? "独显 + 核显 · 已锁定独显"
+                        : "独立显卡"}
+                    </span>
+                  </div>
+                  <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                    {[
+                      `${primaryGpu.vendor} 独立 GPU`,
+                      primaryGpu.driver_version
+                        ? `驱动 ${primaryGpu.driver_version}`
+                        : null,
+                      secondaryGpus.length > 0
+                        ? `核显：${secondaryGpus.map((g) => g.name).join(" / ")}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+              </div>
+              {primaryGpu.temperature_celsius != null && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-pill-search)] px-2.5 py-1 text-[11.5px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                  <Thermometer className="h-3.5 w-3.5 text-[var(--apple-orange)]" />
+                  <span>{primaryGpu.temperature_celsius.toFixed(0)}°C</span>
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <div className="flex items-baseline justify-between text-[11.5px]">
+                  <span className="text-[var(--ink-secondary)]">GPU 计算负载</span>
+                  <span className="tabular-nums font-semibold text-[var(--ink-primary)]">
+                    {primaryGpu.usage_percent != null
+                      ? `${primaryGpu.usage_percent}%`
+                      : "硬件已识别"}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-pill-search)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, primaryGpu.usage_percent ?? 0)}%`,
+                      background:
+                        (primaryGpu.usage_percent ?? 0) >= 85
+                          ? "var(--apple-red)"
+                          : "var(--apple-orange)",
+                    }}
+                  />
+                </div>
+                <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
+                  {primaryGpu.usage_percent != null
+                    ? "与 CPU 独立采样，互不混淆"
+                    : "当前驱动仅上报静态显存，实时负载需 NVIDIA SMI 支持"}
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-baseline justify-between text-[11.5px]">
+                  <span className="text-[var(--ink-secondary)]">独立显存（VRAM）</span>
+                  <span className="tabular-nums font-semibold text-[var(--ink-primary)]">
+                    {primaryGpu.vram_used_bytes != null &&
+                    primaryGpu.vram_total_bytes != null
+                      ? `${formatBytesGB(primaryGpu.vram_used_bytes)} / ${formatBytesGB(primaryGpu.vram_total_bytes)}`
+                      : primaryGpu.vram_total_bytes != null
+                        ? `${formatBytesGB(primaryGpu.vram_total_bytes)} 专用显存`
+                        : "--"}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-pill-search)]">
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{
+                      width: `${vramPct ?? 0}%`,
+                      background:
+                        (vramPct ?? 0) >= 90
+                          ? "var(--apple-red)"
+                          : (vramPct ?? 0) >= 75
+                            ? "var(--apple-orange)"
+                            : "var(--apple-indigo)",
+                    }}
+                  />
+                </div>
+                <p className="mt-1 text-[10.5px] text-[var(--ink-muted)]">
+                  {vramPct != null
+                    ? `已占用 ${vramPct}% · 与上方系统内存独立统计`
+                    : "64 位注册表/驱动显存识别，突破 4 GB WMI 上限"}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Extended Hardware Sensor Strip (Stats-inspired: Memory Composition, Battery Health, Network & Top Processes) */}
         {systemHealth && (
           <div className="apple-group">
             <div className="apple-row flex-wrap justify-between gap-3 text-[12px]">
               <div className="flex flex-wrap items-center gap-3 tabular-nums text-[var(--ink-secondary)]">
+                {systemHealth.memory_active_bytes != null ||
+                systemHealth.memory_wired_bytes != null ||
+                systemHealth.memory_compressed_bytes != null ? (
+                  <>
+                    <span>
+                      活跃 {formatBytesGB(systemHealth.memory_active_bytes)}
+                    </span>
+                    <span>
+                      联动 {formatBytesGB(systemHealth.memory_wired_bytes)}
+                    </span>
+                    <span>
+                      压缩 {formatBytesGB(systemHealth.memory_compressed_bytes)}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    可用内存 {formatBytesGB(systemHealth.memory_available_bytes)}
+                  </span>
+                )}
                 <span>
-                  活跃 {formatBytesGB(systemHealth.memory_active_bytes)}
+                  {systemHealth.platform === "windows" ? "页面文件" : "交换区"}{" "}
+                  {formatBytesGB(systemHealth.swap_used_bytes)}
                 </span>
-                <span>
-                  联动 {formatBytesGB(systemHealth.memory_wired_bytes)}
-                </span>
-                <span>
-                  压缩 {formatBytesGB(systemHealth.memory_compressed_bytes)}
-                </span>
-                <span>
-                  交换区 {formatBytesGB(systemHealth.swap_used_bytes)}
-                </span>
+                {!hasDiscreteGpu && primaryGpu && (
+                  <span className="text-[var(--ink-muted)]">
+                    图形处理器：{primaryGpu.name}
+                    {primaryGpu.core_count ? `（${primaryGpu.core_count} 核）` : ""}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-3 tabular-nums text-[var(--ink-secondary)]">
                 <span className="inline-flex items-center gap-1">

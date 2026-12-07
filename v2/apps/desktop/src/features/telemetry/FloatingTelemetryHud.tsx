@@ -7,6 +7,7 @@ import {
   Cpu,
   HardDrive,
   MemoryStick,
+  Monitor,
   Pin,
   PinOff,
   Thermometer,
@@ -94,6 +95,13 @@ export function FloatingTelemetryHud() {
 
   const focusMinutes = activity?.rest_reminder.continuous_minutes ?? 0;
   const restDue = Boolean(activity?.rest_reminder.should_remind);
+  const primaryGpu = health?.primary_gpu ?? null;
+  const hasDiscreteGpu =
+    Boolean(primaryGpu) &&
+    (health?.gpu_architecture === "discrete" ||
+      health?.gpu_architecture === "hybrid");
+  const showGpuInPrimaryStrip =
+    hasDiscreteGpu && health?.battery_percent == null;
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] select-none">
@@ -192,15 +200,34 @@ export function FloatingTelemetryHud() {
           </p>
         </div>
 
-        <div className="rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1.5">
-          <div className="flex items-center gap-1 text-[10px] text-[var(--ink-muted)]">
-            <BatteryCharging className="h-3 w-3 text-[var(--apple-green)]" />
-            <span>电量</span>
+        {showGpuInPrimaryStrip ? (
+          <div
+            className="rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1.5"
+            title={primaryGpu?.name ?? "独立显卡"}
+          >
+            <div className="flex items-center gap-1 text-[10px] text-[var(--ink-muted)]">
+              <Monitor className="h-3 w-3 text-[var(--apple-orange)]" />
+              <span>GPU</span>
+            </div>
+            <p className="tabular-nums mt-0.5 text-[14px] font-semibold">
+              {primaryGpu?.usage_percent != null
+                ? `${primaryGpu.usage_percent}%`
+                : primaryGpu?.vram_total_bytes != null
+                  ? formatGb(primaryGpu.vram_total_bytes).replace(" GB", "G")
+                  : "独显"}
+            </p>
           </div>
-          <p className="tabular-nums mt-0.5 text-[14px] font-semibold">
-            {health?.battery_percent != null ? `${health.battery_percent}%` : "AC"}
-          </p>
-        </div>
+        ) : (
+          <div className="rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-card)] px-2 py-1.5">
+            <div className="flex items-center gap-1 text-[10px] text-[var(--ink-muted)]">
+              <BatteryCharging className="h-3 w-3 text-[var(--apple-green)]" />
+              <span>电量</span>
+            </div>
+            <p className="tabular-nums mt-0.5 text-[14px] font-semibold">
+              {health?.battery_percent != null ? `${health.battery_percent}%` : "AC"}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Expandable Deep Telemetry & Focus Rest Row */}
@@ -211,6 +238,32 @@ export function FloatingTelemetryHud() {
           transition={{ type: "spring", stiffness: 420, damping: 34 }}
           className="flex-1 space-y-2 overflow-y-auto px-3 pb-3"
         >
+          {hasDiscreteGpu && primaryGpu && (
+            <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-2 text-[11px]">
+              <span className="flex min-w-0 items-center gap-1.5 text-[var(--ink-primary)]">
+                <Monitor className="h-3.5 w-3.5 shrink-0 text-[var(--apple-orange)]" />
+                <span className="truncate font-medium">{primaryGpu.name}</span>
+              </span>
+              <span className="shrink-0 tabular-nums text-[var(--ink-muted)]">
+                {[
+                  primaryGpu.usage_percent != null
+                    ? `${primaryGpu.usage_percent}%`
+                    : null,
+                  primaryGpu.vram_used_bytes != null &&
+                  primaryGpu.vram_total_bytes != null
+                    ? `${formatGb(primaryGpu.vram_used_bytes).replace(" GB", "")}/${formatGb(primaryGpu.vram_total_bytes)}`
+                    : primaryGpu.vram_total_bytes != null
+                      ? `显存 ${formatGb(primaryGpu.vram_total_bytes)}`
+                      : null,
+                  primaryGpu.temperature_celsius != null
+                    ? `${primaryGpu.temperature_celsius.toFixed(0)}°C`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "独立显卡"}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between rounded-[12px] border border-[var(--border-card)] bg-[var(--bg-card)] px-2.5 py-2 text-[11px]">
             <span className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
               <Wifi className="h-3.5 w-3.5 text-[var(--apple-blue)]" />

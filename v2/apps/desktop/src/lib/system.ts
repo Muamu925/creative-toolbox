@@ -23,6 +23,34 @@ export interface ProcessUsageEntry {
   is_creative: boolean;
 }
 
+export type GpuKind =
+  | "discrete"
+  | "integrated"
+  | "unified"
+  | "virtual"
+  | "unknown";
+
+export interface GpuTelemetryEntry {
+  name: string;
+  vendor: string;
+  kind: GpuKind;
+  usage_percent?: number | null;
+  vram_total_bytes?: number | null;
+  vram_used_bytes?: number | null;
+  temperature_celsius?: number | null;
+  core_count?: number | null;
+  driver_version?: string | null;
+}
+
+export interface DesktopShortcutStatus {
+  supported: boolean;
+  exists: boolean;
+  shortcut_path?: string | null;
+  target_path?: string | null;
+  platform: string;
+  note?: string | null;
+}
+
 export interface SystemHealthSnapshot {
   platform: string;
   collected_at: string;
@@ -34,6 +62,9 @@ export interface SystemHealthSnapshot {
   load_avg_1m?: number | null;
   load_avg_5m?: number | null;
   cpu_usage_percent?: number | null;
+  gpu_architecture?: string;
+  gpus?: GpuTelemetryEntry[];
+  primary_gpu?: GpuTelemetryEntry | null;
   memory_total_bytes?: number | null;
   memory_used_bytes?: number | null;
   memory_available_bytes?: number | null;
@@ -193,6 +224,34 @@ function emptyActivitySnapshot(): ActivityDashboardSnapshot {
 export async function getSystemHealth(): Promise<SystemHealthSnapshot | null> {
   if (!isTauriRuntime()) return null;
   return invoke<SystemHealthSnapshot>("get_system_health");
+}
+
+export async function getDesktopShortcutStatus(): Promise<DesktopShortcutStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      exists: false,
+      shortcut_path: null,
+      target_path: null,
+      platform: "web",
+      note: "桌面快捷方式仅在桌面客户端中可用",
+    };
+  }
+  return invoke<DesktopShortcutStatus>("get_desktop_shortcut_status");
+}
+
+export async function createDesktopShortcut(): Promise<DesktopShortcutStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("桌面快捷方式仅在桌面客户端中可用");
+  }
+  return invoke<DesktopShortcutStatus>("create_desktop_shortcut");
+}
+
+export async function removeDesktopShortcut(): Promise<DesktopShortcutStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("桌面快捷方式仅在桌面客户端中可用");
+  }
+  return invoke<DesktopShortcutStatus>("remove_desktop_shortcut");
 }
 
 export async function getActivityDashboard(): Promise<ActivityDashboardSnapshot> {

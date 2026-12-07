@@ -1,8 +1,10 @@
 import {
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   Coffee,
+  ExternalLink,
   Network,
   PackageCheck,
   RefreshCw,
@@ -14,6 +16,12 @@ import {
 import { useEffect, useState } from "react";
 import { AppleIconBadge } from "../../components/AppleIconBadge";
 import { AppleSwitch } from "../../components/AppleSwitch";
+import {
+  createDesktopShortcut,
+  getDesktopShortcutStatus,
+  removeDesktopShortcut,
+  type DesktopShortcutStatus,
+} from "../../lib/system";
 import {
   checkBrewUpdates,
   getKeepAwakeStatus,
@@ -49,6 +57,8 @@ export function SystemMaintenanceView({
   const pkgMgrLabel = isWindows ? "Winget" : "Homebrew";
   const [keepAwake, setKeepAwake] = useState(false);
   const [awakeBusy, setAwakeBusy] = useState(false);
+  const [shortcut, setShortcut] = useState<DesktopShortcutStatus | null>(null);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
 
   const [ports, setPorts] = useState<ListeningPortEntry[]>([]);
   const [portsLoading, setPortsLoading] = useState(false);
@@ -99,9 +109,40 @@ export function SystemMaintenanceView({
 
   useEffect(() => {
     void getKeepAwakeStatus().then(setKeepAwake).catch(() => {});
+    void getDesktopShortcutStatus().then(setShortcut).catch(() => {});
     void refreshPorts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handleCreateShortcut = async () => {
+    setShortcutBusy(true);
+    try {
+      const next = await createDesktopShortcut();
+      setShortcut(next);
+      onNotify(
+        next.shortcut_path
+          ? `已创建桌面快捷方式：${next.shortcut_path}`
+          : "已创建桌面快捷方式"
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "创建桌面快捷方式失败");
+    } finally {
+      setShortcutBusy(false);
+    }
+  };
+
+  const handleRemoveShortcut = async () => {
+    setShortcutBusy(true);
+    try {
+      const next = await removeDesktopShortcut();
+      setShortcut(next);
+      onNotify("已移除桌面快捷方式");
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "移除桌面快捷方式失败");
+    } finally {
+      setShortcutBusy(false);
+    }
+  };
 
   const handleToggleAwake = async () => {
     setAwakeBusy(true);
@@ -153,6 +194,89 @@ export function SystemMaintenanceView({
 
   return (
     <div className="space-y-5">
+      {/* 0. Desktop Shortcut Quick Access */}
+      <section className="space-y-2">
+        <h2 className="px-2 text-[12px] font-semibold text-[var(--ink-secondary)]">
+          桌面快捷方式
+        </h2>
+        <div className="apple-group">
+          <div className="apple-row flex-wrap gap-3">
+            <AppleIconBadge
+              icon={shortcut?.exists ? CheckCircle2 : ExternalLink}
+              tone={shortcut?.exists ? "green" : "blue"}
+              size="md"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  {isWindows
+                    ? "Windows 桌面快捷方式（.lnk）"
+                    : "macOS 桌面快捷替身（.app）"}
+                </p>
+                {shortcut && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                      shortcut.exists
+                        ? "bg-[var(--apple-green-soft)] text-[var(--apple-green)]"
+                        : "bg-[var(--bg-pill-search)] text-[var(--ink-muted)]"
+                    }`}
+                  >
+                    {shortcut.exists ? "已添加到桌面" : "尚未创建"}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11.5px] text-[var(--ink-muted)]">
+                {shortcut?.note ??
+                  (isWindows
+                    ? "一键在桌面生成「创作工具箱 v2.lnk」（兼容 OneDrive 桌面路径；NSIS 安装包也会默认创建）。"
+                    : "一键在桌面创建指向应用本体的轻量替身，不占用额外空间。")}
+              </p>
+              {shortcut?.shortcut_path && (
+                <p className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ink-muted)]">
+                  {shortcut.shortcut_path}
+                </p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {shortcut?.exists ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={shortcutBusy || !shortcut.supported}
+                    onClick={() => void handleCreateShortcut()}
+                    className="apple-btn apple-btn-secondary h-7 px-2.5 text-[11.5px]"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${shortcutBusy ? "animate-spin" : ""}`}
+                    />
+                    <span>重新生成</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={shortcutBusy}
+                    onClick={() => void handleRemoveShortcut()}
+                    className="apple-btn apple-btn-secondary h-7 px-2.5 text-[11.5px] text-[var(--apple-red)]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>移除</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={shortcutBusy || shortcut?.supported === false}
+                  onClick={() => void handleCreateShortcut()}
+                  className="apple-btn apple-btn-primary h-7 px-3 text-[11.5px]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>{shortcutBusy ? "创建中..." : "添加到桌面"}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* 1. Keep-Awake Guard */}
       <section className="space-y-2">
         <h2 className="px-2 text-[12px] font-semibold text-[var(--ink-secondary)]">

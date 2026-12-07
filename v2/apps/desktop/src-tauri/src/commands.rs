@@ -44,9 +44,12 @@ use core_runtime::{
     RuntimeError, RuntimeSpec, RuntimesState,
 };
 use core_system::{
-    build_dashboard_snapshot, collect_system_health, load_activity_state,
+    build_dashboard_snapshot, collect_system_health,
+    create_desktop_shortcut as make_desktop_shortcut,
+    get_desktop_shortcut_status as query_desktop_shortcut_status, load_activity_state,
     probe_running_creative_apps, record_activity_sample, record_rest_break as mark_rest_break,
-    save_activity_state, update_rest_settings, ActivityDashboardSnapshot, ActivityState,
+    remove_desktop_shortcut as delete_desktop_shortcut, save_activity_state, update_rest_settings,
+    ActivityDashboardSnapshot, ActivityState, DesktopShortcutStatus, ShortcutError,
     SystemActivityError, SystemHealthSnapshot,
 };
 use core_toolkit::{
@@ -207,6 +210,18 @@ impl From<SystemActivityError> for ApiError {
         match e {
             SystemActivityError::State(err) => Self::new("state_io", err),
             SystemActivityError::InvalidInterval(msg) => Self::new("invalid_input", msg),
+        }
+    }
+}
+
+impl From<ShortcutError> for ApiError {
+    fn from(e: ShortcutError) -> Self {
+        match e {
+            ShortcutError::UnsupportedPlatform(msg) => Self::new("unsupported_platform", msg),
+            ShortcutError::TargetUnavailable(msg) => Self::new("not_found", msg),
+            ShortcutError::Conflict(msg) => Self::new("conflict", msg),
+            ShortcutError::CommandFailed(msg) => Self::new("runtime_error", msg),
+            ShortcutError::Io(err) => Self::new("io_error", err),
         }
     }
 }
@@ -1050,6 +1065,21 @@ pub async fn probe_public_ip_timezone() -> Result<PublicIpTimezoneHint> {
 #[tauri::command]
 pub async fn get_system_health() -> Result<SystemHealthSnapshot> {
     blocking(move || Ok(collect_system_health())).await
+}
+
+#[tauri::command]
+pub async fn get_desktop_shortcut_status() -> Result<DesktopShortcutStatus> {
+    blocking(move || Ok(query_desktop_shortcut_status())).await
+}
+
+#[tauri::command]
+pub async fn create_desktop_shortcut() -> Result<DesktopShortcutStatus> {
+    blocking(move || Ok(make_desktop_shortcut()?)).await
+}
+
+#[tauri::command]
+pub async fn remove_desktop_shortcut() -> Result<DesktopShortcutStatus> {
+    blocking(move || Ok(delete_desktop_shortcut()?)).await
 }
 
 #[tauri::command]
@@ -3252,7 +3282,9 @@ mod ipc_tests {
 
         // 2. Autosave Guard
         let autosave = invoke("get_autosave_status", json!({})).unwrap();
-        let mtime = autosave["documents"][0]["disk_modified_at"].as_f64().unwrap();
+        let mtime = autosave["documents"][0]["disk_modified_at"]
+            .as_f64()
+            .unwrap();
         let stale = invoke(
             "mark_autosave_reopen_verified",
             json!({ "docPath": poster, "observedMtime": mtime - 60.0, "verified": true }),
@@ -3559,5 +3591,50 @@ mod ipc_tests {
 
         let sync = invoke("check_aip_sync_status", json!({})).unwrap();
         assert!(sync["hosts"].is_array());
+    }
+
+    #[test]
+    fn invoke_desktop_shortcut_status_and_system_health_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .unwrap();
+        let ctx = AppContext::initialize(tmp.path().into(), root.into()).unwrap();
+        let app = mock_builder()
+            .manage(Arc::new(ctx))
+            .invoke_handler(tauri::generate_handler![
+                get_desktop_shortcut_status,
+                get_system_health
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let invoke = |cmd: &str, body: Value| {
+            get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: mock_ipc_url(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|r| r.deserialize::<Value>().unwrap())
+        };
+
+        let shortcut = invoke("get_desktop_shortcut_status", json!({})).unwrap();
+        assert!(shortcut["platform"].is_string());
+        assert!(shortcut["supported"].is_boolean());
+        assert!(shortcut["exists"].is_boolean());
+
+        let health = invoke("get_system_health", json!({})).unwrap();
+        assert!(health["gpu_architecture"].is_string());
+        assert!(health["gpus"].is_array());
     }
 }

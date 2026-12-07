@@ -59,10 +59,16 @@ pnpm dev
 以下是已在 macOS 上完成结构与解析器单测、但**必须在真机 Windows 11 上实测与调优**的核心链路：
 
 ### P0｜核心系统调用实机验证与调优
-1. **硬件监测采集性能**（`v2/crates/core-system/src/telemetry.rs`）：
-   - 现状：通过单次隐藏 PowerShell（`CREATE_NO_WINDOW`）查询 CIM/WMI（CPU、内存、交换区、系统盘、电池、Top 5 进程）。
-   - 优化目标：实测 9950X3D 多核下 CIM 单次耗时；如耗时 > 600ms 或希望展示更丰富指标（如 GPU 名称/显存占用、实时网速），可优先改用原生 Win32 API（如 `GlobalMemoryStatusEx`、`GetDiskFreeSpaceExW`、`GetSystemPowerStatus`、`PDH` / `nvidia-smi` 按需采集）降低冷启动延迟。
-2. **安全储存清理与回收站往返**（`v2/crates/core-cleaner/src/lib.rs`）：
+1. **硬件监测与独立 CPU / GPU 分离采集**（`v2/crates/core-system/src/telemetry.rs`）：
+   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`）查询 CIM/WMI + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 `Win32_VideoController.AdapterRAM` 32 位 4 GB 截断上限），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（零额外串行延迟）。
+   - 已实现双显卡拓扑识别：在 `9950X3D 核显 + RTX 5090 独显` 环境下自动标记 `gpu_architecture = "hybrid"`、过滤虚拟显示器驱动（Microsoft Basic / Parsec / Oray 等），并将独立显卡锁定为 `primary_gpu`，在工作台与悬浮 HUD 中与 CPU / 系统内存独立展示。
+   - 实机验收点：确认 9950X3D + RTX 5090 实机返回 `hybrid`、RTX 5090 完整 32 GB 显存（不截断为 4 GB）、实时 GPU 负载与温度，且总体采集耗时仍保持在 600ms 左右。
+2. **桌面快捷方式一键创建与 NSIS 中文安装向导**（`v2/crates/core-system/src/shortcut.rs`、`tauri.conf.json`）：
+   - 已实现：新增 `get_desktop_shortcut_status` / `create_desktop_shortcut` / `remove_desktop_shortcut` 三个 Tauri 命令，并在工作台顶部与「系统维护 → 桌面快捷方式」提供一键「添加到桌面 / 重新生成 / 移除」入口。
+   - Windows 端使用 `[Environment]::GetFolderPath('Desktop')` 自动兼容 OneDrive 重定向桌面路径，通过环境变量传参给 `WScript.Shell` 生成 `创作工具箱 v2.lnk`（无命令注入、中文路径安全）。
+   - `tauri.conf.json` 已补充 `bundle.windows.nsis`（`installMode: "currentUser"`, `languages: ["SimpChinese", "English"]`）。
+   - 实机验收点：验证工作台「添加到桌面」一键生成 `.lnk`、双击正常拉起、点击「移除」正常清理，以及 OneDrive 桌面路径兼容性。
+3. **安全储存清理与回收站往返**（`v2/crates/core-cleaner/src/lib.rs`）：
    - 实测 `WINDOWS_CLEANER_RULES`（Adobe Media Cache / App Caches / Figma / 剪映 / `AppData\Local\Temp` / npm & pnpm cache）扫描准确率。
    - 用临时测试文件验证 `Microsoft.VisualBasic.FileIO.FileSystem` 移入 Windows 回收站及「回收站还原」完整闭环，确保中文路径、空格路径与长路径正常且不闪烁终端黑窗。
 3. **离线 WinRT OCR 与剪贴板截图识字**（`v2/crates/core-toolkit/src/ocr.rs`）：

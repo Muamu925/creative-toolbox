@@ -45,6 +45,36 @@ pub struct ProcessUsageEntry {
     pub is_creative: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuKind {
+    Discrete,
+    Integrated,
+    Unified,
+    Virtual,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuTelemetryEntry {
+    pub name: String,
+    pub vendor: String,
+    pub kind: GpuKind,
+    #[serde(default)]
+    pub usage_percent: Option<u8>,
+    #[serde(default)]
+    pub vram_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub vram_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub temperature_celsius: Option<f64>,
+    #[serde(default)]
+    pub core_count: Option<u32>,
+    #[serde(default)]
+    pub driver_version: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemHealthSnapshot {
     pub platform: String,
@@ -61,6 +91,12 @@ pub struct SystemHealthSnapshot {
     pub load_avg_1m: Option<f64>,
     pub load_avg_5m: Option<f64>,
     pub cpu_usage_percent: Option<u8>,
+    #[serde(default)]
+    pub gpu_architecture: String,
+    #[serde(default)]
+    pub gpus: Vec<GpuTelemetryEntry>,
+    #[serde(default)]
+    pub primary_gpu: Option<GpuTelemetryEntry>,
     pub memory_total_bytes: Option<u64>,
     pub memory_used_bytes: Option<u64>,
     pub memory_available_bytes: Option<u64>,
@@ -771,6 +807,21 @@ fn compute_memory_pressure(mem_pct: Option<u8>, swap_used_bytes: Option<u64>) ->
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Default, Deserialize)]
+pub(crate) struct RawWindowsGpu {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub vram_bytes: Option<u64>,
+    #[serde(default)]
+    pub adapter_ram_bytes: Option<u64>,
+    #[serde(default)]
+    pub driver_version: Option<String>,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct RawWindowsTelemetry {
     #[serde(default)]
     pub cpu_name: Option<String>,
@@ -795,6 +846,8 @@ pub(crate) struct RawWindowsTelemetry {
     #[serde(default)]
     pub battery_status: Option<u16>,
     #[serde(default)]
+    pub gpus: Vec<RawWindowsGpu>,
+    #[serde(default)]
     pub top_processes: Vec<RawWindowsProcess>,
 }
 
@@ -809,6 +862,470 @@ pub(crate) struct RawWindowsProcess {
     pub memory_mb: u32,
 }
 
+pub fn infer_gpu_vendor(name: &str, raw_vendor: Option<&str>) -> String {
+    let combined = format!("{} {}", raw_vendor.unwrap_or_default(), name).to_ascii_lowercase();
+    if combined.contains("nvidia") || combined.contains("geforce") || combined.contains("quadro") {
+        "NVIDIA".to_string()
+    } else if combined.contains("amd")
+        || combined.contains("advanced micro devices")
+        || combined.contains("radeon")
+        || combined.contains("ati ")
+    {
+        "AMD".to_string()
+    } else if combined.contains("intel") || combined.contains("iris") || combined.contains("arc ") {
+        "Intel".to_string()
+    } else if combined.contains("apple") {
+        "Apple".to_string()
+    } else if combined.contains("qualcomm") || combined.contains("adreno") {
+        "Qualcomm".to_string()
+    } else if combined.contains("microsoft")
+        || combined.contains("parsec")
+        || combined.contains("oray")
+        || combined.contains("vmware")
+        || combined.contains("virtual")
+    {
+        "Virtual".to_string()
+    } else {
+        raw_vendor
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Unknown")
+            .to_string()
+    }
+}
+
+pub fn classify_gpu_kind(name: &str, vendor: &str, vram_bytes: Option<u64>) -> GpuKind {
+    let lower = name.to_ascii_lowercase();
+    let vendor_lower = vendor.to_ascii_lowercase();
+
+    const VIRTUAL_MARKERS: &[&str] = &[
+        "microsoft basic display",
+        "microsoft remote display",
+        "parsec virtual",
+        "orayidd",
+        "virtual desktop",
+        "meta virtual",
+        "citrix indirect",
+        "luminoncore",
+        "rdpudd",
+        "vmware",
+        "virtualbox",
+        "hyper-v",
+        "qxl",
+        "iddcx",
+        "dummy display",
+    ];
+    if VIRTUAL_MARKERS.iter().any(|m| lower.contains(m)) || vendor_lower == "virtual" {
+        return GpuKind::Virtual;
+    }
+
+    if vendor_lower == "apple" || lower.starts_with("apple m") {
+        return GpuKind::Unified;
+    }
+
+    if vendor_lower == "nvidia"
+        || lower.contains("nvidia")
+        || lower.contains("geforce")
+        || lower.contains("rtx ")
+        || lower.contains("gtx ")
+        || lower.contains("quadro")
+        || lower.contains("tesla")
+        || lower.contains("titan")
+    {
+        return GpuKind::Discrete;
+    }
+
+    // Explicit AMD discrete families vs Ryzen APU integrated graphics ("AMD Radeon(TM) Graphics")
+    if lower.contains("radeon rx")
+        || lower.contains("radeon pro")
+        || lower.contains("radeon vii")
+        || lower.contains("radeon r9")
+        || lower.contains("radeon r7")
+        || lower.contains("firepro")
+        || lower.contains("instinct")
+    {
+        return GpuKind::Discrete;
+    }
+
+    // Intel Arc discrete GPUs (A-series / B-series / Pro) vs Arc iGPU ("Intel(R) Arc(TM) Graphics")
+    if lower.contains("arc a")
+        || lower.contains("arc(tm) a")
+        || lower.contains("arc b")
+        || lower.contains("arc(tm) b")
+        || lower.contains("arc pro")
+        || lower.contains("iris xe max")
+    {
+        return GpuKind::Discrete;
+    }
+
+    // Explicit integrated GPU patterns
+    if lower.contains("uhd graphics")
+        || lower.contains("hd graphics")
+        || lower.contains("iris xe")
+        || lower.contains("iris plus")
+        || lower.contains("intel(r) graphics")
+        || lower.contains("arc(tm) graphics")
+        || lower.contains("radeon(tm) graphics")
+        || lower.contains("radeon graphics")
+        || lower.contains("vega ")
+        || lower.contains("680m")
+        || lower.contains("780m")
+        || lower.contains("890m")
+        || lower.contains("adreno")
+    {
+        return GpuKind::Integrated;
+    }
+
+    // Fallback heuristic: >= 4 GiB dedicated VRAM is typically a discrete GPU
+    if let Some(bytes) = vram_bytes {
+        if bytes >= 4 * 1024 * 1024 * 1024 {
+            return GpuKind::Discrete;
+        }
+        if bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024 {
+            return GpuKind::Integrated;
+        }
+    }
+
+    GpuKind::Unknown
+}
+
+fn normalize_gpu_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+pub fn parse_nvidia_smi_csv(raw: &str) -> Vec<GpuTelemetryEntry> {
+    let mut entries = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        let name = cols[0].to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let usage_percent = cols[1]
+            .parse::<f64>()
+            .ok()
+            .map(|v| v.round().clamp(0.0, 100.0) as u8);
+        let vram_total_bytes = cols[2]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| *v > 0.0)
+            .map(|mib| (mib * 1024.0 * 1024.0).round() as u64);
+        let vram_used_bytes = cols[3]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| *v >= 0.0)
+            .map(|mib| (mib * 1024.0 * 1024.0).round() as u64);
+        let temperature_celsius = cols[4]
+            .parse::<f64>()
+            .ok()
+            .filter(|t| (0.0..130.0).contains(t))
+            .map(|t| (t * 10.0).round() / 10.0);
+        let driver_version = cols
+            .get(5)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("[n/a]"))
+            .map(ToString::to_string);
+
+        let vendor = infer_gpu_vendor(&name, Some("NVIDIA"));
+        let kind = classify_gpu_kind(&name, &vendor, vram_total_bytes);
+        entries.push(GpuTelemetryEntry {
+            name,
+            vendor,
+            kind,
+            usage_percent,
+            vram_total_bytes,
+            vram_used_bytes,
+            temperature_celsius,
+            core_count: None,
+            driver_version,
+        });
+    }
+    entries
+}
+
+pub fn summarize_gpu_topology(
+    mut gpus: Vec<GpuTelemetryEntry>,
+) -> (String, Vec<GpuTelemetryEntry>, Option<GpuTelemetryEntry>) {
+    let rank = |kind: GpuKind| -> u8 {
+        match kind {
+            GpuKind::Discrete => 0,
+            GpuKind::Unified => 1,
+            GpuKind::Integrated => 2,
+            GpuKind::Unknown => 3,
+            GpuKind::Virtual => 4,
+        }
+    };
+
+    gpus.sort_by(|a, b| {
+        rank(a.kind)
+            .cmp(&rank(b.kind))
+            .then_with(|| {
+                b.vram_total_bytes
+                    .unwrap_or(0)
+                    .cmp(&a.vram_total_bytes.unwrap_or(0))
+            })
+            .then_with(|| {
+                b.usage_percent
+                    .unwrap_or(0)
+                    .cmp(&a.usage_percent.unwrap_or(0))
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let has_discrete = gpus.iter().any(|g| g.kind == GpuKind::Discrete);
+    let has_integrated = gpus.iter().any(|g| g.kind == GpuKind::Integrated);
+    let has_unified = gpus.iter().any(|g| g.kind == GpuKind::Unified);
+
+    let architecture = if has_unified && !has_discrete {
+        "unified"
+    } else if has_discrete && has_integrated {
+        "hybrid"
+    } else if has_discrete {
+        "discrete"
+    } else if has_integrated {
+        "integrated"
+    } else {
+        "unknown"
+    }
+    .to_string();
+
+    let primary = gpus
+        .iter()
+        .find(|g| g.kind != GpuKind::Virtual)
+        .or_else(|| gpus.first())
+        .cloned();
+
+    (architecture, gpus, primary)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn merge_windows_gpus(
+    raw_gpus: Vec<RawWindowsGpu>,
+    nvidia_gpus: Vec<GpuTelemetryEntry>,
+) -> (String, Vec<GpuTelemetryEntry>, Option<GpuTelemetryEntry>) {
+    // Win32_VideoController.AdapterRAM is a 32-bit uint that saturates around 4 GiB (4293918720).
+    // Only trust AdapterRAM as a fallback when 64-bit qwMemorySize is unavailable AND value < 4 GiB cap.
+    const WMI_UINT32_CAP_THRESHOLD: u64 = 4_290_000_000;
+
+    let mut by_key: BTreeMap<String, GpuTelemetryEntry> = BTreeMap::new();
+
+    for raw in raw_gpus {
+        let name = raw.name.trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let vram_total_bytes = raw.vram_bytes.filter(|b| *b > 0).or_else(|| {
+            raw.adapter_ram_bytes
+                .filter(|b| *b > 0 && *b < WMI_UINT32_CAP_THRESHOLD)
+        });
+        let vendor = infer_gpu_vendor(&name, raw.vendor.as_deref());
+        let kind = classify_gpu_kind(&name, &vendor, vram_total_bytes);
+        let key = normalize_gpu_key(&name);
+        let driver = raw
+            .driver_version
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        by_key
+            .entry(key)
+            .and_modify(|existing| {
+                if existing.vram_total_bytes.unwrap_or(0) < vram_total_bytes.unwrap_or(0) {
+                    existing.vram_total_bytes = vram_total_bytes;
+                }
+                if existing.driver_version.is_none() {
+                    existing.driver_version = driver.clone();
+                }
+                if existing.kind == GpuKind::Unknown && kind != GpuKind::Unknown {
+                    existing.kind = kind;
+                }
+            })
+            .or_insert(GpuTelemetryEntry {
+                name,
+                vendor,
+                kind,
+                usage_percent: None,
+                vram_total_bytes,
+                vram_used_bytes: None,
+                temperature_celsius: None,
+                core_count: None,
+                driver_version: driver,
+            });
+    }
+
+    for nv in nvidia_gpus {
+        let nv_key = normalize_gpu_key(&nv.name);
+        // Match exact key or substring (e.g. "NVIDIA GeForce RTX 5090" vs "GeForce RTX 5090")
+        let matched_key = if by_key.contains_key(&nv_key) {
+            Some(nv_key.clone())
+        } else {
+            by_key
+                .keys()
+                .find(|k| k.contains(&nv_key) || nv_key.contains(k.as_str()))
+                .cloned()
+        };
+
+        if let Some(k) = matched_key {
+            if let Some(existing) = by_key.get_mut(&k) {
+                existing.vendor = "NVIDIA".to_string();
+                existing.kind = GpuKind::Discrete;
+                if nv.usage_percent.is_some() {
+                    existing.usage_percent = nv.usage_percent;
+                }
+                if nv.vram_total_bytes.is_some() {
+                    existing.vram_total_bytes = nv.vram_total_bytes;
+                }
+                if nv.vram_used_bytes.is_some() {
+                    existing.vram_used_bytes = nv.vram_used_bytes;
+                }
+                if nv.temperature_celsius.is_some() {
+                    existing.temperature_celsius = nv.temperature_celsius;
+                }
+                if nv.driver_version.is_some() {
+                    existing.driver_version = nv.driver_version;
+                }
+            }
+        } else {
+            by_key.insert(nv_key, nv);
+        }
+    }
+
+    summarize_gpu_topology(by_key.into_values().collect())
+}
+
+pub fn parse_macos_displays_gpu(raw: &str) -> Vec<GpuTelemetryEntry> {
+    let mut entries = Vec::new();
+    let mut current_name: Option<String> = None;
+    let mut current_vendor: Option<String> = None;
+    let mut current_cores: Option<u32> = None;
+    let mut current_vram: Option<u64> = None;
+
+    let flush = |entries: &mut Vec<GpuTelemetryEntry>,
+                 name: &mut Option<String>,
+                 vendor: &mut Option<String>,
+                 cores: &mut Option<u32>,
+                 vram: &mut Option<u64>| {
+        if let Some(n) = name.take() {
+            let v = infer_gpu_vendor(&n, vendor.as_deref());
+            let k = classify_gpu_kind(&n, &v, *vram);
+            entries.push(GpuTelemetryEntry {
+                name: n,
+                vendor: v,
+                kind: k,
+                usage_percent: None,
+                vram_total_bytes: if k == GpuKind::Unified { None } else { *vram },
+                vram_used_bytes: None,
+                temperature_celsius: None,
+                core_count: *cores,
+                driver_version: None,
+            });
+        }
+        *vendor = None;
+        *cores = None;
+        *vram = None;
+    };
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((key, val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match key {
+            "Chipset Model" => {
+                flush(
+                    &mut entries,
+                    &mut current_name,
+                    &mut current_vendor,
+                    &mut current_cores,
+                    &mut current_vram,
+                );
+                if !val.is_empty() {
+                    current_name = Some(val.to_string());
+                }
+            }
+            "Vendor" => {
+                if !val.is_empty() {
+                    current_vendor = Some(val.to_string());
+                }
+            }
+            "Total Number of Cores" => {
+                current_cores = val.parse::<u32>().ok();
+            }
+            "VRAM (Total)" | "VRAM (Dynamic, Max)" => {
+                let parts: Vec<&str> = val.split_whitespace().collect();
+                if parts.len() >= 2 {
+                    if let Ok(num) = parts[0].parse::<f64>() {
+                        let mult = match parts[1].to_ascii_uppercase().as_str() {
+                            "GB" => 1024.0 * 1024.0 * 1024.0,
+                            "MB" => 1024.0 * 1024.0,
+                            _ => 1.0,
+                        };
+                        current_vram = Some((num * mult).round() as u64);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    flush(
+        &mut entries,
+        &mut current_name,
+        &mut current_vendor,
+        &mut current_cores,
+        &mut current_vram,
+    );
+    entries
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn cached_macos_gpus() -> (String, Vec<GpuTelemetryEntry>, Option<GpuTelemetryEntry>) {
+    static MACOS_GPU_CACHE: OnceLock<(String, Vec<GpuTelemetryEntry>, Option<GpuTelemetryEntry>)> =
+        OnceLock::new();
+    MACOS_GPU_CACHE
+        .get_or_init(|| {
+            let parsed = run_stdout(
+                "system_profiler",
+                &["SPDisplaysDataType", "-detailLevel", "mini"],
+            )
+            .map(|out| parse_macos_displays_gpu(&out))
+            .unwrap_or_default();
+            summarize_gpu_topology(parsed)
+        })
+        .clone()
+}
+
+#[cfg(target_os = "windows")]
+fn probe_nvidia_smi_windows() -> Vec<GpuTelemetryEntry> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,utilization.gpu,memory.total,memory.used,temperature.gpu,driver_version",
+            "--format=csv,noheader,nounits",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(output) = out else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_nvidia_smi_csv(&text)
+}
+
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn parse_windows_telemetry_json(
     raw_json: &str,
@@ -817,7 +1334,27 @@ pub(crate) fn parse_windows_telemetry_json(
     running_creative_apps: Vec<DetectedCreativeApp>,
     process_probe_limited: bool,
 ) -> Option<SystemHealthSnapshot> {
+    parse_windows_telemetry_json_with_nvidia(
+        raw_json,
+        Vec::new(),
+        collected_at,
+        cpu_cores,
+        running_creative_apps,
+        process_probe_limited,
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_windows_telemetry_json_with_nvidia(
+    raw_json: &str,
+    nvidia_gpus: Vec<GpuTelemetryEntry>,
+    collected_at: String,
+    cpu_cores: u32,
+    running_creative_apps: Vec<DetectedCreativeApp>,
+    process_probe_limited: bool,
+) -> Option<SystemHealthSnapshot> {
     let parsed: RawWindowsTelemetry = serde_json::from_str(raw_json.trim()).ok()?;
+    let (gpu_architecture, gpus, primary_gpu) = merge_windows_gpus(parsed.gpus, nvidia_gpus);
     let memory_total_bytes = parsed.mem_total_kb.map(|kb| kb.saturating_mul(1024));
     let memory_available_bytes = parsed.mem_free_kb.map(|kb| kb.saturating_mul(1024));
     let memory_used_bytes = match (memory_total_bytes, memory_available_bytes) {
@@ -900,6 +1437,9 @@ pub(crate) fn parse_windows_telemetry_json(
         cpu_usage_percent: parsed
             .cpu_percent
             .map(|v| v.round().clamp(0.0, 100.0) as u8),
+        gpu_architecture,
+        gpus,
+        primary_gpu,
         memory_total_bytes,
         memory_used_bytes,
         memory_available_bytes,
@@ -958,6 +1498,45 @@ $power = try {
 } catch {}
 $hasBattery = $power -and -not ($power.BatteryChargeStatus -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery)
 $pf = Get-CimInstance Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage
+$gpus = @()
+Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' | ForEach-Object {
+  $desc = if ($_.DriverDesc) { $_.DriverDesc.Trim() } else { '' }
+  if ($desc) {
+    $rawMem = $_.'HardwareInformation.qwMemorySize'
+    if ($null -eq $rawMem) { $rawMem = $_.'HardwareInformation.MemorySize' }
+    $bytes = $null
+    if ($null -ne $rawMem) {
+      if ($rawMem -is [byte[]]) {
+        if ($rawMem.Length -ge 8) { $bytes = [BitConverter]::ToUInt64($rawMem, 0) }
+        elseif ($rawMem.Length -ge 4) { $bytes = [uint64][BitConverter]::ToUInt32($rawMem, 0) }
+      } else {
+        try { $bytes = [uint64]$rawMem } catch { $bytes = $null }
+      }
+      if ($bytes -eq 0) { $bytes = $null }
+    }
+    $gpus += @{
+      name = $desc
+      vendor = $_.ProviderName
+      vram_bytes = $bytes
+      adapter_ram_bytes = $null
+      driver_version = $_.DriverVersion
+    }
+  }
+}
+if ($gpus.Count -eq 0) {
+  $gpus = @(Get-CimInstance Win32_VideoController -Property Name,AdapterCompatibility,AdapterRAM,DriverVersion | ForEach-Object {
+    $n = if ($_.Name) { $_.Name.Trim() } else { '' }
+    if ($n) {
+      @{
+        name = $n
+        vendor = $_.AdapterCompatibility
+        vram_bytes = $null
+        adapter_ram_bytes = if ($null -ne $_.AdapterRAM) { [uint64]$_.AdapterRAM } else { $null }
+        driver_version = $_.DriverVersion
+      }
+    }
+  })
+}
 $procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object {
   @{ name = $_.ProcessName; cpu_percent = 0; memory_mb = [int]([math]::Round($_.WorkingSet64 / 1MB)) }
 })
@@ -976,21 +1555,31 @@ $out = @{
   } else { $null }
   battery_status = if ($hasBattery -and $power.PowerLineStatus -eq 'Online') { 2 }
     elseif ($hasBattery -and $power.PowerLineStatus -eq 'Offline') { 1 } else { $null }
+  gpus = $gpus
   top_processes = $procs
 }
 $out | ConvertTo-Json -Compress -Depth 4
 "#;
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", PS_TELEMETRY])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
+    // Probe nvidia-smi in parallel with CIM/Registry so discrete NVIDIA GPU load,
+    // 64-bit VRAM and temperature add zero extra wall-clock latency.
+    let (ps_out, nvidia_gpus) = std::thread::scope(|s| {
+        let nv_handle = s.spawn(probe_nvidia_smi_windows);
+        let ps = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", PS_TELEMETRY])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok();
+        let nv = nv_handle.join().unwrap_or_default();
+        (ps, nv)
+    });
+    let out = ps_out?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_windows_telemetry_json(
+    parse_windows_telemetry_json_with_nvidia(
         &text,
+        nvidia_gpus,
         collected_at,
         cpu_cores,
         running_creative_apps,
@@ -1081,6 +1670,7 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             .unwrap_or_else(|| "normal".to_string());
         let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) = sample_network_rates_macos();
         let top_processes = probe_top_processes_macos();
+        let (gpu_architecture, gpus, primary_gpu) = cached_macos_gpus();
 
         SystemHealthSnapshot {
             platform: "macos".to_string(),
@@ -1093,6 +1683,9 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             load_avg_1m,
             load_avg_5m,
             cpu_usage_percent,
+            gpu_architecture,
+            gpus,
+            primary_gpu,
             memory_total_bytes,
             memory_used_bytes,
             memory_available_bytes,
@@ -1146,6 +1739,9 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             load_avg_1m: None,
             load_avg_5m: None,
             cpu_usage_percent: None,
+            gpu_architecture: "unknown".to_string(),
+            gpus: Vec::new(),
+            primary_gpu: None,
             memory_total_bytes: None,
             memory_used_bytes: None,
             memory_available_bytes: None,
@@ -1195,6 +1791,9 @@ pub fn collect_system_health() -> SystemHealthSnapshot {
             load_avg_1m: None,
             load_avg_5m: None,
             cpu_usage_percent: None,
+            gpu_architecture: "unknown".to_string(),
+            gpus: Vec::new(),
+            primary_gpu: None,
             memory_total_bytes: None,
             memory_used_bytes: None,
             memory_available_bytes: None,
@@ -1343,5 +1942,139 @@ mod tests {
         assert_eq!(snap.charging_state, ChargingState::Charging);
         assert_eq!(snap.top_processes.len(), 2);
         assert!(snap.top_processes[0].is_creative);
+    }
+
+    #[test]
+    fn parses_nvidia_smi_csv_for_rtx_5090_32gb() {
+        let csv = "NVIDIA GeForce RTX 5090, 42, 32607, 11420, 58, 572.83\n";
+        let gpus = parse_nvidia_smi_csv(csv);
+        assert_eq!(gpus.len(), 1);
+        let g = &gpus[0];
+        assert_eq!(g.name, "NVIDIA GeForce RTX 5090");
+        assert_eq!(g.vendor, "NVIDIA");
+        assert_eq!(g.kind, GpuKind::Discrete);
+        assert_eq!(g.usage_percent, Some(42));
+        assert_eq!(g.vram_total_bytes, Some(32607 * 1024 * 1024));
+        assert_eq!(g.vram_used_bytes, Some(11420 * 1024 * 1024));
+        assert_eq!(g.temperature_celsius, Some(58.0));
+        assert_eq!(g.driver_version.as_deref(), Some("572.83"));
+    }
+
+    #[test]
+    fn merges_hybrid_ryzen_igpu_and_discrete_rtx_5090_with_virtual_filter() {
+        let sample = r#"{
+            "cpu_name": "AMD Ryzen 9 9950X3D 16-Core Processor",
+            "cpu_percent": 18.4,
+            "mem_total_kb": 67108864,
+            "mem_free_kb": 40265318,
+            "disk_mount": "C:",
+            "disk_total_bytes": 2000000000000,
+            "disk_free_bytes": 1200000000000,
+            "gpus": [
+                {
+                    "name": "AMD Radeon(TM) Graphics",
+                    "vendor": "Advanced Micro Devices, Inc.",
+                    "vram_bytes": 536870912,
+                    "adapter_ram_bytes": 536870912,
+                    "driver_version": "32.0.12011.1036"
+                },
+                {
+                    "name": "NVIDIA GeForce RTX 5090",
+                    "vendor": "NVIDIA",
+                    "vram_bytes": 34359738368,
+                    "adapter_ram_bytes": 4293918720,
+                    "driver_version": "32.0.15.7283"
+                },
+                {
+                    "name": "Parsec Virtual Display Adapter",
+                    "vendor": "Parsec Cloud, Inc.",
+                    "vram_bytes": null,
+                    "adapter_ram_bytes": 0,
+                    "driver_version": "0.45.0.0"
+                }
+            ],
+            "top_processes": []
+        }"#;
+        let nv = parse_nvidia_smi_csv("NVIDIA GeForce RTX 5090, 67, 32607, 14336, 61, 572.83\n");
+        let snap = parse_windows_telemetry_json_with_nvidia(
+            sample,
+            nv,
+            "2026-12-07T00:00:00Z".into(),
+            32,
+            vec![],
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(snap.gpu_architecture, "hybrid");
+        assert_eq!(snap.gpus.len(), 3);
+        let primary = snap.primary_gpu.expect("primary discrete GPU");
+        assert_eq!(primary.name, "NVIDIA GeForce RTX 5090");
+        assert_eq!(primary.kind, GpuKind::Discrete);
+        assert_eq!(primary.usage_percent, Some(67));
+        assert_eq!(primary.vram_total_bytes, Some(32607 * 1024 * 1024));
+        assert_eq!(primary.vram_used_bytes, Some(14336 * 1024 * 1024));
+        assert_eq!(primary.temperature_celsius, Some(61.0));
+        assert_eq!(snap.gpus[1].name, "AMD Radeon(TM) Graphics");
+        assert_eq!(snap.gpus[1].kind, GpuKind::Integrated);
+        assert_eq!(snap.gpus[2].kind, GpuKind::Virtual);
+    }
+
+    #[test]
+    fn ignores_wmi_4gb_uint32_cap_and_prefers_registry_64bit_vram() {
+        let raw = vec![
+            RawWindowsGpu {
+                name: "AMD Radeon RX 7900 XTX".to_string(),
+                vendor: Some("Advanced Micro Devices, Inc.".to_string()),
+                vram_bytes: Some(24 * 1024 * 1024 * 1024),
+                adapter_ram_bytes: Some(4_293_918_720),
+                driver_version: Some("32.0.12033".to_string()),
+            },
+            RawWindowsGpu {
+                name: "NVIDIA GeForce RTX 4080".to_string(),
+                vendor: Some("NVIDIA".to_string()),
+                vram_bytes: None,
+                adapter_ram_bytes: Some(4_293_918_720),
+                driver_version: None,
+            },
+        ];
+        let (arch, gpus, primary) = merge_windows_gpus(raw, Vec::new());
+        assert_eq!(arch, "discrete");
+        assert_eq!(
+            primary.unwrap().vram_total_bytes,
+            Some(24 * 1024 * 1024 * 1024)
+        );
+        let rtx = gpus
+            .iter()
+            .find(|g| g.name == "NVIDIA GeForce RTX 4080")
+            .unwrap();
+        // 4_293_918_720 is the WMI 32-bit overflow sentinel -> must NOT be reported as 4 GB!
+        assert_eq!(rtx.vram_total_bytes, None);
+        assert_eq!(rtx.kind, GpuKind::Discrete);
+    }
+
+    #[test]
+    fn parses_macos_apple_silicon_unified_gpu() {
+        let sample = r#"
+Graphics/Displays:
+
+    Apple M4 Pro:
+
+      Chipset Model: Apple M4 Pro
+      Type: GPU
+      Bus: Built-In
+      Total Number of Cores: 20
+      Vendor: Apple (0x106b)
+      Metal Support: Metal 3
+"#;
+        let gpus = parse_macos_displays_gpu(sample);
+        let (arch, list, primary) = summarize_gpu_topology(gpus);
+        assert_eq!(arch, "unified");
+        assert_eq!(list.len(), 1);
+        let p = primary.unwrap();
+        assert_eq!(p.name, "Apple M4 Pro");
+        assert_eq!(p.kind, GpuKind::Unified);
+        assert_eq!(p.core_count, Some(20));
+        assert_eq!(p.vram_total_bytes, None);
     }
 }
