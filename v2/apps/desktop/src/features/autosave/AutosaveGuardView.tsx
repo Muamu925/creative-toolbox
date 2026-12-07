@@ -18,6 +18,7 @@ import {
   clearIdleAutosaveEvents,
   deleteIdleAutosaveRule,
   getIdleAutosaveState,
+  listenAutosaveSnapshotUpdates,
   listenIdleAutosaveEvents,
   saveIdleAutosaveConfig,
   upsertIdleAutosaveRule,
@@ -130,16 +131,24 @@ export function AutosaveGuardView({
     };
     void fetchIdle();
     let unlisten: (() => void) | null = null;
+    let unlistenSnap: (() => void) | null = null;
     void listenIdleAutosaveEvents(() => {
       void fetchIdle();
+      onRefresh();
     }).then((fn) => {
       unlisten = fn;
+    });
+    void listenAutosaveSnapshotUpdates(() => {
+      onRefresh();
+    }).then((fn) => {
+      unlistenSnap = fn;
     });
     return () => {
       active = false;
       if (unlisten) unlisten();
+      if (unlistenSnap) unlistenSnap();
     };
-  }, []);
+  }, [onRefresh]);
 
   useEffect(() => {
     if (!idleState?.config.master_enabled) return;

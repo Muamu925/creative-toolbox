@@ -1,13 +1,19 @@
 import {
+  Activity,
   Blocks,
   Box,
+  Calculator,
   Clock,
+  Coffee,
+  Copy,
   Cpu,
   FolderOpen,
   LayoutGrid,
   MessageSquare,
+  MonitorDown,
   Moon,
   PenTool,
+  Pipette,
   Play,
   RefreshCw,
   ScanText,
@@ -20,6 +26,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppLaunchProfile } from "../features/timezone/profiles";
+import { evaluateDesignerCalc } from "../lib/designerCalc";
 import type { ResolvedTheme, ThemeMode } from "../lib/theme";
 import type {
   ExternalToolView,
@@ -31,6 +38,7 @@ import { AppleIconBadge, type AppleBadgeTone } from "./AppleIconBadge";
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
+  platform?: string;
   plugins: PluginRecord[];
   launchProfiles: AppLaunchProfile[];
   externalTools: ExternalToolView[];
@@ -43,6 +51,16 @@ interface CommandPaletteProps {
   onRescan: () => void;
   onOpenUserPlugins: () => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
+  onQuickAction: (
+    action:
+      | "pick_color"
+      | "screen_ocr"
+      | "toggle_keep_awake"
+      | "toggle_ai_float"
+      | "toggle_hud"
+      | "create_shortcut"
+  ) => void;
+  onCopyCalcResult: (value: string, label: string) => void;
 }
 
 interface PaletteItem {
@@ -54,12 +72,16 @@ interface PaletteItem {
   shortcut?: string;
   icon: typeof LayoutGrid;
   tone: AppleBadgeTone;
+  swatchHex?: string;
+  secondarySwatchHex?: string;
+  badge?: string;
   onSelect: () => void;
 }
 
 export function CommandPalette({
   open,
   onClose,
+  platform,
   plugins,
   launchProfiles,
   externalTools,
@@ -72,6 +94,8 @@ export function CommandPalette({
   onRescan,
   onOpenUserPlugins,
   onChangeThemeMode,
+  onQuickAction,
+  onCopyCalcResult,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -277,6 +301,72 @@ export function CommandPalette({
       });
     }
 
+    const isWindows = platform === "windows";
+    list.push(
+      {
+        id: "quick-pick-color",
+        group: "快捷效率动作",
+        title: "屏幕吸管取色",
+        meta: "直接取色并换算 CMYK / RGB",
+        keywords: "color picker pipette 取色 吸管 颜色 cmyk hex",
+        icon: Pipette,
+        tone: "pink",
+        onSelect: () => onQuickAction("pick_color"),
+      },
+      {
+        id: "quick-screen-ocr",
+        group: "快捷效率动作",
+        title: "框选截屏识字（OCR）",
+        meta: "系统原生本地识别并复制文字",
+        keywords: "ocr scan text 截屏 识字 识别 二维码",
+        icon: ScanText,
+        tone: "orange",
+        onSelect: () => onQuickAction("screen_ocr"),
+      },
+      {
+        id: "quick-toggle-ai-float",
+        group: "快捷效率动作",
+        title: "切换桌面 AI 助手悬浮窗",
+        meta: "置顶透明悬浮窗",
+        keywords: "ai assistant float 悬浮 助手 对话",
+        shortcut: isWindows ? "Ctrl+Alt+J" : "⌥⌘J",
+        icon: Sparkles,
+        tone: "purple",
+        onSelect: () => onQuickAction("toggle_ai_float"),
+      },
+      {
+        id: "quick-toggle-hud",
+        group: "快捷效率动作",
+        title: "切换桌面设备监测 HUD",
+        meta: "实时 CPU / GPU / 显存悬浮条",
+        keywords: "hud monitor cpu gpu vram 监测 悬浮窗",
+        shortcut: isWindows ? "Ctrl+Alt+H" : "⌥⌘H",
+        icon: Activity,
+        tone: "teal",
+        onSelect: () => onQuickAction("toggle_hud"),
+      },
+      {
+        id: "quick-keep-awake",
+        group: "快捷效率动作",
+        title: "切换防休眠模式",
+        meta: "渲染 / 导出期间阻止系统息屏",
+        keywords: "awake caffeinate 防休眠 息屏 渲染",
+        icon: Coffee,
+        tone: "orange",
+        onSelect: () => onQuickAction("toggle_keep_awake"),
+      },
+      {
+        id: "quick-desktop-shortcut",
+        group: "快捷效率动作",
+        title: "添加桌面快捷方式",
+        meta: "在桌面创建一键启动入口",
+        keywords: "shortcut desktop 桌面 快捷方式 图标",
+        icon: MonitorDown,
+        tone: "blue",
+        onSelect: () => onQuickAction("create_shortcut"),
+      }
+    );
+
     list.push({
       id: "act-rescan",
       group: "操作",
@@ -312,6 +402,7 @@ export function CommandPalette({
 
     return list;
   }, [
+    platform,
     plugins,
     launchProfiles,
     externalTools,
@@ -324,19 +415,39 @@ export function CommandPalette({
     onRescan,
     onOpenUserPlugins,
     onChangeThemeMode,
+    onQuickAction,
   ]);
+
+  const calcItems = useMemo<PaletteItem[]>(() => {
+    const computed = evaluateDesignerCalc(query);
+    return computed.map((res) => ({
+      id: res.id,
+      group: `设计师即时计算 · ${res.category}`,
+      title: res.title,
+      meta: res.subtitle,
+      keywords: "",
+      shortcut: "↵ 复制",
+      icon: res.swatchHex ? Copy : Calculator,
+      tone: res.swatchHex ? "pink" : "blue",
+      swatchHex: res.swatchHex,
+      secondarySwatchHex: res.secondarySwatchHex,
+      badge: res.badge,
+      onSelect: () => onCopyCalcResult(res.copyValue, res.title),
+    }));
+  }, [query, onCopyCalcResult]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return items;
-    return items.filter(
+    const matched = items.filter(
       (item) =>
         item.title.toLowerCase().includes(q) ||
         (item.meta?.toLowerCase().includes(q) ?? false) ||
         item.keywords.toLowerCase().includes(q) ||
         item.group.toLowerCase().includes(q)
     );
-  }, [items, query]);
+    return [...calcItems, ...matched];
+  }, [items, calcItems, query]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -409,7 +520,7 @@ export function CommandPalette({
             exit={{ opacity: 0, y: -6, scale: 0.985 }}
             transition={{ type: "spring", stiffness: 460, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
-            className="apple-glass-sidebar w-full max-w-[520px] overflow-hidden !rounded-[20px]"
+            className="apple-glass-sidebar w-full max-w-[560px] overflow-hidden !rounded-[20px]"
             style={{ boxShadow: "var(--shadow-floating)" }}
           >
             <div className="flex items-center gap-3 border-b border-[var(--divider)] px-4 py-3.5">
@@ -422,13 +533,13 @@ export function CommandPalette({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="聚焦搜索"
-                className="w-full bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                placeholder="搜索工具、插件，或输入 #007AFF、A4 @300、16:9 1920、24px rem..."
+                className="w-full bg-transparent text-[14.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <span className="apple-kbd shrink-0">Esc</span>
             </div>
 
-            <div className="max-h-[340px] overflow-y-auto p-2">
+            <div className="max-h-[380px] overflow-y-auto p-2">
               {grouped.length === 0 ? (
                 <div className="py-10 text-center text-[13px] text-[var(--ink-muted)]">
                   无匹配项
@@ -450,32 +561,71 @@ export function CommandPalette({
                             item.onSelect();
                             onClose();
                           }}
-                          className={`flex h-[36px] w-full items-center justify-between gap-3 rounded-[10px] px-2.5 text-left transition-colors ${
+                          className={`flex min-h-[38px] w-full items-center justify-between gap-3 rounded-[10px] px-2.5 py-1.5 text-left transition-colors ${
                             active
                               ? "bg-[var(--apple-blue)] text-white"
                               : "text-[var(--ink-primary)] hover:bg-[var(--bg-row-hover)]"
                           }`}
                         >
                           <span className="flex min-w-0 items-center gap-2.5">
-                            <AppleIconBadge
-                              icon={item.icon}
-                              tone={item.tone}
-                              size="sm"
-                            />
-                            <span className="truncate text-[13px] font-medium">
-                              {item.title}
-                            </span>
-                            {item.meta && (
-                              <span
-                                className={`truncate font-mono text-[11px] ${
-                                  active
-                                    ? "text-white/75"
-                                    : "text-[var(--ink-muted)]"
-                                }`}
-                              >
-                                {item.meta}
+                            {item.swatchHex ? (
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-[7px] border border-black/15 shadow-xs">
+                                {item.secondarySwatchHex ? (
+                                  <>
+                                    <span
+                                      className="h-full w-1/2"
+                                      style={{ backgroundColor: item.swatchHex }}
+                                    />
+                                    <span
+                                      className="h-full w-1/2"
+                                      style={{
+                                        backgroundColor: item.secondarySwatchHex,
+                                      }}
+                                    />
+                                  </>
+                                ) : (
+                                  <span
+                                    className="h-full w-full"
+                                    style={{ backgroundColor: item.swatchHex }}
+                                  />
+                                )}
                               </span>
+                            ) : (
+                              <AppleIconBadge
+                                icon={item.icon}
+                                tone={item.tone}
+                                size="sm"
+                              />
                             )}
+                            <span className="min-w-0">
+                              <span className="flex items-center gap-1.5">
+                                <span className="truncate text-[13px] font-medium">
+                                  {item.title}
+                                </span>
+                                {item.badge && (
+                                  <span
+                                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      active
+                                        ? "bg-white/20 text-white"
+                                        : "bg-[var(--bg-pill-search)] text-[var(--ink-secondary)]"
+                                    }`}
+                                  >
+                                    {item.badge}
+                                  </span>
+                                )}
+                              </span>
+                              {item.meta && (
+                                <span
+                                  className={`block truncate font-mono text-[11px] ${
+                                    active
+                                      ? "text-white/80"
+                                      : "text-[var(--ink-muted)]"
+                                  }`}
+                                >
+                                  {item.meta}
+                                </span>
+                              )}
+                            </span>
                           </span>
                           {item.shortcut && (
                             <span

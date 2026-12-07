@@ -3,14 +3,19 @@ import {
   ChevronsUpDown,
   Columns,
   Download,
+  FileText,
   FolderPlus,
   Plus,
   Power,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppleSlider } from "../../components/AppleSlider";
+import { readFontPreviewBytes } from "../../lib/fonts";
+import { isTauriRuntime } from "../../lib/tauri";
+import { copyClipboardText } from "../../lib/toolkit";
 import {
   filterFonts,
   isCompareReady,
@@ -42,6 +47,48 @@ const LICENSE_LABELS: Record<FontLicenseTag, { label: string; tone: string }> = 
   unknown: { label: "待核实", tone: "text-[var(--ink-muted)]" },
 };
 
+const loadedPreviewFaceCache = new Map<string, string>();
+const failedPreviewFaceCache = new Set<string>();
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = window.atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function buildFontLicenseAuditMarkdown(fonts: FontAsset[]): string {
+  const counts = {
+    free_commercial: 0,
+    commercial_owned: 0,
+    personal_only: 0,
+    unknown: 0,
+  };
+  for (const f of fonts) {
+    counts[f.licenseTag] += 1;
+  }
+  const lines = [
+    "# 字体商用授权核验清单",
+    "",
+    `- 生成时间：${new Date().toLocaleString()}`,
+    `- 字体总数：${fonts.length}（免费商用 ${counts.free_commercial} · 已购商用 ${counts.commercial_owned} · 仅限个人 ${counts.personal_only} · 待核实 ${counts.unknown}）`,
+    "",
+    "| 字体家族 | 字重/样式 | 来源 | 授权标签 | 文件路径 |",
+    "| --- | --- | --- | --- | --- |",
+  ];
+  for (const f of fonts) {
+    const sourceLabel = f.source === "local_folder" ? "本地未安装目录" : "系统字体库";
+    const licenseLabel = LICENSE_LABELS[f.licenseTag].label;
+    const safePath = (f.filePath ?? "").replace(/\|/g, "\\|");
+    lines.push(
+      `| ${f.family.replace(/\|/g, "\\|")} | ${f.style} (${f.weight}) | ${sourceLabel} | ${licenseLabel} | \`${safePath}\` |`
+    );
+  }
+  return lines.join("\n");
+}
+
 export function FontShelfView({
   fonts,
   groups,
@@ -69,6 +116,10 @@ export function FontShelfView({
   const [letterSpacing, setLetterSpacing] = useState(0);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareMode, setCompareMode] = useState(false);
+  const [previewFaces, setPreviewFaces] = useState<Record<string, string>>(() =>
+    Object.fromEntries(loadedPreviewFaceCache.entries())
+  );
+  const [copiedAudit, setCopiedAudit] = useState(false);
 
   const stats = useMemo(() => summarizeFontShelf(fonts), [fonts]);
   const visible = useMemo(() => filterFonts(fonts, filter), [fonts, filter]);
@@ -76,6 +127,64 @@ export function FontShelfView({
     () => fonts.filter((f) => compareIds.includes(f.id)),
     [fonts, compareIds]
   );
+
+  // Lazily hydrate real uninstalled local font faces via Web FontFace API without OS activation
+  useEffect(() => {
+    if (!isTauriRuntime() || typeof FontFace === "undefined") return;
+    let cancelled = false;
+    const targets = (compareMode ? compareFonts : visible.slice(0, 24)).filter(
+      (f) =>
+        f.source === "local_folder" &&
+        !loadedPreviewFaceCache.has(f.id) &&
+        !failedPreviewFaceCache.has(f.id)
+    );
+    if (targets.length === 0) return;
+
+    void (async () => {
+      for (const font of targets) {
+        if (cancelled) break;
+        try {
+          const payload = await readFontPreviewBytes(font.id);
+          if (cancelled) break;
+          const bytes = base64ToUint8Array(payload.data_base64);
+          const safeFamily = `ct-preview-${font.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24)}`;
+          const face = new FontFace(safeFamily, bytes.buffer as ArrayBuffer);
+          await face.load();
+          document.fonts.add(face);
+          loadedPreviewFaceCache.set(font.id, safeFamily);
+          if (!cancelled) {
+            setPreviewFaces((prev) => ({ ...prev, [font.id]: safeFamily }));
+          }
+        } catch {
+          failedPreviewFaceCache.add(font.id);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, compareFonts, compareMode]);
+
+  const handleExportLicenseAudit = async () => {
+    const markdown = buildFontLicenseAuditMarkdown(visible);
+    try {
+      if (isTauriRuntime()) {
+        await copyClipboardText(markdown);
+      } else {
+        await navigator.clipboard.writeText(markdown);
+      }
+      setCopiedAudit(true);
+      window.setTimeout(() => setCopiedAudit(false), 2200);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+  };
+
+  const resolvePreviewFontFamily = (font: FontAsset): string => {
+    const face = previewFaces[font.id];
+    return face ? `"${face}", "${font.family}", sans-serif` : `"${font.family}", sans-serif`;
+  };
 
   const handleToggleCompare = (fontId: string) => {
     const { next } = toggleCompareSelection(compareIds, fontId);
@@ -115,6 +224,19 @@ export function FontShelfView({
                 ? "退出对照"
                 : `对照 (${compareIds.length}/${MAX_COMPARE_FONTS})`}
             </span>
+          </button>
+          <button
+            type="button"
+            disabled={visible.length === 0}
+            onClick={() => void handleExportLicenseAudit()}
+            className="apple-btn apple-btn-secondary h-[30px] px-3 text-[12px]"
+          >
+            {copiedAudit ? (
+              <Check className="h-3.5 w-3.5 text-[var(--apple-green)]" strokeWidth={2.1} />
+            ) : (
+              <FileText className="h-3.5 w-3.5" strokeWidth={1.8} />
+            )}
+            <span>{copiedAudit ? "已复制授权清单" : "导出授权清单"}</span>
           </button>
           {onExportGlyphIndex && (
             <button
@@ -232,7 +354,7 @@ export function FontShelfView({
               </div>
               <p
                 style={{
-                  fontFamily: `"${font.family}", sans-serif`,
+                  fontFamily: resolvePreviewFontFamily(font),
                   fontSize: `${fontSize}px`,
                   lineHeight,
                   letterSpacing: `${letterSpacing}px`,
@@ -337,6 +459,12 @@ export function FontShelfView({
                           <span className={`text-[11.5px] font-medium ${license.tone}`}>
                             {license.label}
                           </span>
+                          {font.source === "local_folder" && previewFaces[font.id] && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--apple-blue)]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--apple-blue-ink)]">
+                              <Sparkles className="h-2.5 w-2.5" strokeWidth={2} />
+                              <span>真字形预览</span>
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -397,7 +525,7 @@ export function FontShelfView({
 
                       <p
                         style={{
-                          fontFamily: `"${font.family}", sans-serif`,
+                          fontFamily: resolvePreviewFontFamily(font),
                           fontSize: `${fontSize}px`,
                           lineHeight,
                           letterSpacing: `${letterSpacing}px`,

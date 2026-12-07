@@ -172,6 +172,16 @@ export async function toggleFontTempActivation(
   });
 }
 
+export interface FontPreviewBytes {
+  font_id: string;
+  mime: string;
+  data_base64: string;
+}
+
+export async function readFontPreviewBytes(fontId: string): Promise<FontPreviewBytes> {
+  return invoke<FontPreviewBytes>("read_font_preview_bytes", { fontId });
+}
+
 export async function exportFontGlyphIndex(
   includeSystemFonts = true
 ): Promise<GlyphIndexDocument> {

@@ -61,6 +61,7 @@ import {
   saveLaunchProfile,
 } from "./lib/launcher";
 import {
+  createDesktopShortcut,
   getActivityDashboard,
   getSystemHealth,
   recordRestBreak,
@@ -69,6 +70,12 @@ import {
   type ActivityDashboardSnapshot,
   type SystemHealthSnapshot,
 } from "./lib/system";
+import {
+  captureScreenOcr,
+  copyClipboardText,
+  pickScreenColor,
+  toggleKeepAwake,
+} from "./lib/toolkit";
 import {
   getAppPaths,
   getMarketplaceIndex,
@@ -1215,6 +1222,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
+        platform={appPaths?.platform}
         plugins={registry.plugins}
         launchProfiles={launchProfiles}
         externalTools={externalTools}
@@ -1232,6 +1240,62 @@ export default function App() {
         onRescan={() => void handleRescan()}
         onOpenUserPlugins={() => void handleOpenUserPlugins()}
         onChangeThemeMode={setThemeMode}
+        onCopyCalcResult={(value) => {
+          void (async () => {
+            try {
+              if (isTauriRuntime()) {
+                await copyClipboardText(value);
+              } else {
+                await navigator.clipboard.writeText(value);
+              }
+              notify(`已复制计算结果：${value}`);
+            } catch {
+              notify(`计算结果：${value}`);
+            }
+          })();
+        }}
+        onQuickAction={(action) => {
+          void (async () => {
+            try {
+              if (action === "pick_color") {
+                const swatches = await pickScreenColor();
+                const latest = swatches[0];
+                if (latest) {
+                  await copyClipboardText(latest.hex).catch(() => {});
+                  notify(
+                    `取色完成：${latest.hex} · ${latest.cmyk_css}（已复制 HEX）`
+                  );
+                } else {
+                  notify("取色已取消");
+                }
+              } else if (action === "screen_ocr") {
+                const scan = await captureScreenOcr();
+                if (scan?.text) {
+                  await copyClipboardText(scan.text).catch(() => {});
+                  notify(
+                    `识字完成（${scan.text.length} 字），结果已复制到剪贴板`
+                  );
+                } else {
+                  navigate({ tab: "design", designSub: "toolkit" });
+                }
+              } else if (action === "toggle_keep_awake") {
+                const active = await toggleKeepAwake();
+                notify(active ? "已开启防休眠保护" : "已关闭防休眠保护");
+              } else if (action === "toggle_ai_float") {
+                await toggleAssistantFloatingWindow();
+              } else if (action === "toggle_hud") {
+                await toggleTelemetryHudWindow();
+              } else if (action === "create_shortcut") {
+                const status = await createDesktopShortcut();
+                notify(`已创建桌面快捷方式：${status.shortcut_path}`);
+              }
+            } catch (err) {
+              notify(
+                err instanceof Error ? err.message : "快捷动作执行失败"
+              );
+            }
+          })();
+        }}
       />
 
       <AnimatePresence>

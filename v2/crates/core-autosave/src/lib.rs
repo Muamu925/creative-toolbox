@@ -41,13 +41,13 @@ impl WriteStatus {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct RawIndex {
     schema: u32,
     documents: Vec<RawDocumentEntry>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawDocumentEntry {
     path: String,
@@ -240,6 +240,113 @@ pub fn plugin_heartbeat_path(data_dir: &Path) -> PathBuf {
     data_dir.join("bridges").join("aip-autosave-heartbeat.json")
 }
 
+pub fn idle_document_history_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("bridges").join("idle-document-history.json")
+}
+
+/// Persists an idle-autosave write attempt (`Requested` -> `Updated` / `Unconfirmed`)
+/// into `bridges/idle-document-history.json` so native idle saves participate in the
+/// same L1/L2/L3 evidence ledger as Autosave Lite and the Illustrator `.aip` bridge.
+pub fn record_idle_document_event(
+    data_dir: &Path,
+    doc_path: &str,
+    status: WriteStatus,
+    requested_at: f64,
+    file_modified_at: Option<f64>,
+) -> Result<(), AutosaveError> {
+    let trimmed = doc_path.trim();
+    if trimmed.is_empty() {
+        return Err(AutosaveError::InvalidPath("文档路径不能为空".to_string()));
+    }
+    let path = idle_document_history_path(data_dir);
+    let mut index = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<RawIndex>(&bytes).unwrap_or(RawIndex {
+            schema: 1,
+            documents: Vec::new(),
+        }),
+        Err(_) => RawIndex {
+            schema: 1,
+            documents: Vec::new(),
+        },
+    };
+    let now_ts = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    let entry = RawDocumentEntry {
+        path: trimmed.to_string(),
+        status,
+        file_modified_at,
+        requested_at: Some(requested_at),
+        written_path: Some(trimmed.to_string()),
+        recorded_at: now_ts,
+    };
+    index.documents.retain(|d| d.path != trimmed);
+    index.documents.insert(0, entry);
+    if index.documents.len() > MAX_DOCUMENTS {
+        index.documents.truncate(MAX_DOCUMENTS);
+    }
+    index.schema = 1;
+    save_state(&path, &index)?;
+    Ok(())
+}
+
+/// Merges idle-autosave recorded documents from `bridges/idle-document-history.json`
+/// into a snapshot, preserving newer entries and recomputing summary counts.
+pub fn merge_idle_document_history(
+    snapshot: &mut AutosaveSnapshot,
+    data_dir: &Path,
+    verifications: &AutosaveVerificationState,
+) {
+    let idle_index_path = idle_document_history_path(data_dir);
+    if !idle_index_path.is_file() {
+        return;
+    }
+    let idle_snap = inspect_autosave_index(&idle_index_path, verifications);
+    if idle_snap.documents.is_empty() {
+        return;
+    }
+    snapshot.index_exists = true;
+    for idle_doc in idle_snap.documents {
+        if let Some(existing) = snapshot
+            .documents
+            .iter_mut()
+            .find(|d| d.path == idle_doc.path)
+        {
+            if idle_doc.recorded_at > existing.recorded_at {
+                *existing = idle_doc;
+            }
+        } else {
+            snapshot.documents.push(idle_doc);
+        }
+    }
+    snapshot.documents.sort_by(|a, b| {
+        b.recorded_at
+            .partial_cmp(&a.recorded_at)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    if snapshot.documents.len() > MAX_DOCUMENTS {
+        snapshot.documents.truncate(MAX_DOCUMENTS);
+    }
+    let mut summary = AutosaveSummary {
+        total: snapshot.documents.len(),
+        updated: 0,
+        unconfirmed: 0,
+        requested: 0,
+        seen: 0,
+        reopen_verified: 0,
+    };
+    for doc in &snapshot.documents {
+        match doc.status {
+            WriteStatus::Updated => summary.updated += 1,
+            WriteStatus::Unconfirmed => summary.unconfirmed += 1,
+            WriteStatus::Requested => summary.requested += 1,
+            WriteStatus::Seen => summary.seen += 1,
+        }
+        if doc.reopen_verified {
+            summary.reopen_verified += 1;
+        }
+    }
+    snapshot.summary = summary;
+}
+
 pub fn load_guard_config(data_dir: &Path) -> AutosaveGuardConfig {
     let path = guard_config_path(data_dir);
     fs::read(&path)
@@ -290,12 +397,26 @@ pub fn mark_reopen_verified(
     observed_mtime: Option<f64>,
     verified: bool,
 ) -> Result<(), AutosaveError> {
+    mark_reopen_verified_with_bridge(state, index_path, None, doc_path, observed_mtime, verified)
+}
+
+pub fn mark_reopen_verified_with_bridge(
+    state: &mut AutosaveVerificationState,
+    index_path: &Path,
+    data_dir: Option<&Path>,
+    doc_path: &str,
+    observed_mtime: Option<f64>,
+    verified: bool,
+) -> Result<(), AutosaveError> {
     let trimmed = doc_path.trim();
     if trimmed.is_empty() {
         return Err(AutosaveError::InvalidPath("路径不能为空".to_string()));
     }
     if verified {
-        let snapshot = inspect_autosave_index(index_path, state);
+        let mut snapshot = inspect_autosave_index(index_path, state);
+        if let Some(dir) = data_dir {
+            merge_idle_document_history(&mut snapshot, dir, state);
+        }
         let valid = snapshot.documents.iter().any(|doc| {
             doc.path == trimmed
                 && doc.status == WriteStatus::Updated
@@ -703,5 +824,66 @@ mod tests {
         assert!(snap.index_exists);
         assert!(snap.warning.is_some());
         assert_eq!(fs::read(&index_path).unwrap(), b"{not valid json");
+    }
+
+    #[test]
+    fn merges_idle_document_history_and_enforces_strict_mtime_reopen_verification() {
+        let dir = tempdir().unwrap();
+        let doc = dir.path().join("Poster_v2.psd");
+        fs::write(&doc, b"psd-v1").unwrap();
+        let missing_lite_index = dir.path().join("missing-index.json");
+        let mut verifications = AutosaveVerificationState::default();
+
+        // L1 Requested entry cannot be reopen-verified
+        record_idle_document_event(
+            dir.path(),
+            doc.to_str().unwrap(),
+            WriteStatus::Requested,
+            1765080000.0,
+            None,
+        )
+        .unwrap();
+        let mut snap = inspect_autosave_index(&missing_lite_index, &verifications);
+        merge_idle_document_history(&mut snap, dir.path(), &verifications);
+        assert_eq!(snap.summary.total, 1);
+        assert_eq!(snap.summary.requested, 1);
+        assert_eq!(snap.documents[0].evidence_level, 1);
+
+        let disk_mtime = snap.documents[0].disk_modified_at;
+        assert!(matches!(
+            mark_reopen_verified_with_bridge(
+                &mut verifications,
+                &missing_lite_index,
+                Some(dir.path()),
+                doc.to_str().unwrap(),
+                disk_mtime,
+                true,
+            ),
+            Err(AutosaveError::StaleEvidence)
+        ));
+
+        // Promote to L2 Updated -> now strictly verifiable with exact disk_mtime
+        record_idle_document_event(
+            dir.path(),
+            doc.to_str().unwrap(),
+            WriteStatus::Updated,
+            1765080000.0,
+            disk_mtime,
+        )
+        .unwrap();
+        mark_reopen_verified_with_bridge(
+            &mut verifications,
+            &missing_lite_index,
+            Some(dir.path()),
+            doc.to_str().unwrap(),
+            disk_mtime,
+            true,
+        )
+        .unwrap();
+        let mut verified_snap = inspect_autosave_index(&missing_lite_index, &verifications);
+        merge_idle_document_history(&mut verified_snap, dir.path(), &verifications);
+        assert_eq!(verified_snap.summary.updated, 1);
+        assert_eq!(verified_snap.summary.reopen_verified, 1);
+        assert_eq!(verified_snap.documents[0].evidence_level, 3);
     }
 }

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const IDLE_AUTOSAVE_CONFIG_FILE: &str = "autosave-idle-config.json";
+pub const IDLE_AUTOSAVE_EVENTS_FILE: &str = "autosave-idle-events.json";
 pub const MAX_IDLE_EVENTS: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -224,12 +225,36 @@ pub struct IdleRuntimeSnapshot {
     pub events: Vec<IdleActivityEvent>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedIdleEvents {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub total_saves_sent: u64,
+    #[serde(default)]
+    pub total_reminders: u64,
+    #[serde(default)]
+    pub events: Vec<IdleActivityEvent>,
+}
+
+impl Default for PersistedIdleEvents {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            total_saves_sent: 0,
+            total_reminders: 0,
+            events: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForegroundObservation {
     pub app_name: String,
     pub process_name: String,
     pub bundle_id: Option<String>,
     pub window_title: String,
+    pub document_path: Option<String>,
     pub idle_secs: f64,
     pub input_pressed: bool,
     pub accessibility_trusted: bool,
@@ -343,6 +368,90 @@ pub fn save_idle_config(data_dir: &Path, config: &IdleAutosaveConfig) -> Result<
     Ok(())
 }
 
+pub fn load_idle_events(
+    data_dir: &Path,
+) -> Result<(PersistedIdleEvents, Option<PathBuf>), AutosaveError> {
+    let path = data_dir.join(IDLE_AUTOSAVE_EVENTS_FILE);
+    if !path.exists() {
+        return Ok((PersistedIdleEvents::default(), None));
+    }
+    let (mut log, backup) = load_or_recover::<PersistedIdleEvents>(&path)?;
+    if log.events.len() > MAX_IDLE_EVENTS {
+        log.events.truncate(MAX_IDLE_EVENTS);
+    }
+    Ok((log, backup))
+}
+
+pub fn save_idle_events(data_dir: &Path, log: &PersistedIdleEvents) -> Result<(), AutosaveError> {
+    let path = data_dir.join(IDLE_AUTOSAVE_EVENTS_FILE);
+    save_state(&path, log)?;
+    Ok(())
+}
+
+/// Decodes a macOS `AXDocument` `file://` URI into an absolute POSIX file path.
+pub fn decode_file_uri(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = if let Some(rest) = trimmed.strip_prefix("file://localhost") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        rest
+    } else if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        return None;
+    };
+    let bytes = stripped.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    let decoded = decoded.trim().to_string();
+    if decoded.starts_with('/') && decoded.len() > 1 {
+        Some(decoded)
+    } else {
+        None
+    }
+}
+
+/// Best-effort extraction of an existing Windows file path from a window title
+/// (e.g. `C:\Projects\Poster_v2.psd - Adobe Photoshop`).
+pub fn extract_windows_path_from_title(title: &str) -> Option<String> {
+    let bytes = title.as_bytes();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
+        {
+            let slice = &title[i..];
+            let candidate = slice
+                .split(" - ")
+                .next()
+                .unwrap_or(slice)
+                .trim_end_matches([' ', '*', ']', ')'])
+                .trim();
+            if candidate.len() > 4 && Path::new(candidate).is_file() {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn is_modal_or_unsafe_window_title(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -399,6 +508,24 @@ pub fn rule_matches_observation(rule: &IdleRule, obs: &ForegroundObservation) ->
 }
 
 impl IdleGuardEngine {
+    pub fn hydrate_from_log(&mut self, mut log: PersistedIdleEvents) {
+        if log.events.len() > MAX_IDLE_EVENTS {
+            log.events.truncate(MAX_IDLE_EVENTS);
+        }
+        self.events = log.events;
+        self.total_saves_sent = log.total_saves_sent;
+        self.total_reminders = log.total_reminders;
+    }
+
+    pub fn to_persisted_log(&self) -> PersistedIdleEvents {
+        PersistedIdleEvents {
+            schema_version: 1,
+            total_saves_sent: self.total_saves_sent,
+            total_reminders: self.total_reminders,
+            events: self.events.clone(),
+        }
+    }
+
     pub fn push_event(&mut self, event: IdleActivityEvent) {
         self.events.insert(0, event);
         if self.events.len() > MAX_IDLE_EVENTS {
@@ -635,10 +762,16 @@ else {
   var name = "";
   var bundle = "";
   var title = "";
+  var docUri = "";
   try { name = p.name(); } catch (e) {}
   try { bundle = p.bundleIdentifier() || ""; } catch (e) {}
-  try { if (p.windows.length > 0) title = p.windows[0].name() || ""; } catch (e) {}
-  JSON.stringify({ app_name: name, bundle_id: bundle, window_title: title });
+  try {
+    if (p.windows.length > 0) {
+      title = p.windows[0].name() || "";
+      try { docUri = p.windows[0].attributes.byName("AXDocument").value() || ""; } catch (e2) {}
+    }
+  } catch (e) {}
+  JSON.stringify({ app_name: name, bundle_id: bundle, window_title: title, document_uri: docUri });
 }
 "#;
     let (idle_secs, input_pressed) = macos_idle_and_input_state();
@@ -662,13 +795,17 @@ else {
         bundle_id: String,
         #[serde(default)]
         window_title: String,
+        #[serde(default)]
+        document_uri: String,
     }
     let parsed: RawFront = serde_json::from_str(&raw).ok()?;
+    let document_path = decode_file_uri(&parsed.document_uri);
     Some(ForegroundObservation {
         process_name: parsed.app_name.clone(),
         app_name: parsed.app_name,
         bundle_id: (!parsed.bundle_id.is_empty()).then_some(parsed.bundle_id),
         window_title: parsed.window_title,
+        document_path,
         idle_secs,
         input_pressed,
         accessibility_trusted,
@@ -864,11 +1001,13 @@ mod win32 {
             .unwrap_or(&exe_name)
             .to_string();
 
+        let document_path = super::extract_windows_path_from_title(&window_title);
         Some(ForegroundObservation {
             app_name,
             process_name: exe_name,
             bundle_id: None,
             window_title,
+            document_path,
             idle_secs: read_idle_secs(),
             input_pressed: is_any_mouse_or_modifier_down(),
             accessibility_trusted: true,
@@ -962,6 +1101,7 @@ mod tests {
             process_name: "Photoshop.exe".to_string(),
             bundle_id: Some("com.adobe.Photoshop".to_string()),
             window_title: window_title.to_string(),
+            document_path: None,
             idle_secs,
             input_pressed,
             accessibility_trusted: true,
@@ -1117,6 +1257,7 @@ mod tests {
             process_name: "Adobe Illustrator".to_string(),
             bundle_id: Some("com.adobe.illustrator".to_string()),
             window_title: "Logo_v3.ai".to_string(),
+            document_path: None,
             idle_secs: 6.0,
             input_pressed: false,
             accessibility_trusted: true,
@@ -1156,5 +1297,41 @@ mod tests {
         let (loaded, backup) = load_idle_config(tmp.path()).unwrap();
         assert!(backup.is_none());
         assert_eq!(loaded, cfg);
+
+        // Persisted idle event log roundtrip + hydrate
+        let mut eng = IdleGuardEngine {
+            total_saves_sent: 4,
+            total_reminders: 2,
+            ..Default::default()
+        };
+        eng.push_event(IdleActivityEvent {
+            timestamp: "2026-12-08T00:00:00Z".to_string(),
+            rule_id: "adobe-photoshop".to_string(),
+            app_name: "Adobe Photoshop".to_string(),
+            window_title: "Poster.psd".to_string(),
+            idle_secs: 3.5,
+            kind: IdleActivityKind::SaveSent,
+            message: "已发送保存快捷键".to_string(),
+        });
+        save_idle_events(tmp.path(), &eng.to_persisted_log()).unwrap();
+        let (loaded_log, ev_backup) = load_idle_events(tmp.path()).unwrap();
+        assert!(ev_backup.is_none());
+        let mut hydrated = IdleGuardEngine::default();
+        hydrated.hydrate_from_log(loaded_log);
+        assert_eq!(hydrated.total_saves_sent, 4);
+        assert_eq!(hydrated.total_reminders, 2);
+        assert_eq!(hydrated.events.len(), 1);
+
+        // macOS AXDocument file URI decoding (including CJK UTF-8 percent encoding)
+        assert_eq!(
+            decode_file_uri("file:///Users/demo/%E6%B5%8B%E8%AF%95%20Poster.psd").as_deref(),
+            Some("/Users/demo/测试 Poster.psd")
+        );
+        assert_eq!(
+            decode_file_uri("file://localhost/tmp/Logo.ai").as_deref(),
+            Some("/tmp/Logo.ai")
+        );
+        assert!(decode_file_uri("https://example.com/a.psd").is_none());
+        assert!(extract_windows_path_from_title("No path here").is_none());
     }
 }

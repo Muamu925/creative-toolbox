@@ -2,7 +2,7 @@
 
 > **目标环境**：Windows 11 桌面/开发主机（9950X3D + RTX 5090）  
 > **工作目录**：`<repo>/v2`（切勿修改 `v2/` 以外的旧版 Python v0.10 历史文件）  
-> **当前基线**：macOS 端 106 项 Rust 默认测试 + 7 组 C++17 测试 + 前端分包构建已全部通过；Windows 端全栈框架、解析器单测与在线更新双平台协议已就位，本阶段由 Windows 端 Agent 完成**实机编译、真机功能验证、性能/交互细节打磨与 Windows 安装包发布**。
+> **当前基线**：macOS 端 122 项 Rust 默认测试 + 7 组 C++17 测试 + 5 项 Node 测试 + 前端分包构建已全部通过；Windows 端 CMD 弹窗已彻底根治、多硬盘分区监测与 Win32 `GetSystemTimes` 精准 CPU 采样、闲时自动保存持久化与落盘核验桥接、`Ctrl+K` 设计师即时计算器以及未安装本地字体真字形实时预览均已合入 `main`。
 
 ---
 
@@ -59,13 +59,13 @@ pnpm dev
 以下是已在 macOS 上完成结构与解析器单测、但**必须在真机 Windows 11 上实测与调优**的核心链路：
 
 ### P0｜核心系统调用实机验证与调优
-1. **硬件监测与独立 CPU / GPU 分离采集**（`v2/crates/core-system/src/telemetry.rs`）：
-   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`）查询 550 ms 高速链路 + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 `Win32_VideoController.AdapterRAM` 32 位 4 GB 截断上限）+ 网卡收发字节差分（实时 ↑/↓ 网速）+ 进程 `TotalProcessorTime` 差分（真实 Top 5 进程 CPU%），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（无 NVIDIA 时自动回退 Windows GPU Engine 计数器）。
+1. **硬件监测与独立 CPU / GPU / 多硬盘分离采集**（`v2/crates/core-system/src/telemetry.rs`、`WorkbenchPage.tsx`）：
+   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`，并彻底补齐后台 `tasklist` / CLI 插件 / Hook 子进程无黑窗标志，杜绝 CMD 弹窗）查询 + `[IO.DriveInfo]::GetDrives()` **全部固定盘与外置盘枚举**（同时展示总剩余空间与每块盘独立容量条，如 `系统 (C:)`、`软件 (D:)`）+ Win32 `GetSystemTimes` 差分精准 CPU 采样 + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 4 GB 截断）+ 网卡收发字节差分（实时 ↑/↓ 网速）+ 进程 `TotalProcessorTime` 差分（真实 Top 5 进程 CPU%），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（无 NVIDIA 时自动回退 Windows GPU Engine 计数器）。
    - 已实现双显卡拓扑识别：在 `9950X3D 核显 + RTX 5090 独显` 环境下自动标记 `gpu_architecture = "hybrid"`、过滤虚拟显示器驱动（Microsoft Basic / Parsec / Oray 等），并将独立显卡锁定为 `primary_gpu`，在工作台与悬浮 HUD 中与 CPU / 系统内存独立展示。
-   - 实机验收点：确认 9950X3D + RTX 5090 实机返回 `hybrid`、RTX 5090 完整 32 GB 显存、实时 GPU 负载与温度、非零网速与进程 CPU%，且总体采集耗时仍保持在 600ms 左右。
-2. **原生 Rust 闲时自动保存守护引擎**（`v2/crates/core-autosave/src/idle_engine.rs`、`AutosaveGuardView.tsx`）：
-   - 已实现：v2 现已内置跨平台原生闲时自动保存守护（Windows 端零依赖直接调用 `user32` / `kernel32` FFI：`GetLastInputInfo`、`GetForegroundWindow`、`GetAsyncKeyState` 防抢笔检测与 `SendInput` 发送 `Ctrl+S`），默认关闭并以「仅观察」为安全模式，支持 Photoshop / Illustrator / Premiere / AE / InDesign / Blender / C4D 及自定义软件规则，自动跳过另存为弹窗与未命名草稿。
-   - 实机验收点：开启闲时守护（先「仅观察」→「仅提醒」→「自动保存」），在真实 Photoshop / Illustrator 或记事本测试窗口验证拖拽鼠标时不触发、停笔 3 秒触发一次、持续挂机不重复触发，以及「添加/删除自定义规则」。
+   - 实机验收点：确认全程无 CMD 弹窗闪烁；确认工作台完整展示 C 盘/D 盘等多硬盘卡片、非 0 实时 CPU 占用、RTX 5090 完整 32 GB 显存、实时 GPU 负载与温度、网速与进程 CPU%。
+2. **原生 Rust 闲时自动保存守护引擎与落盘核验桥接**（`v2/crates/core-autosave/src/idle_engine.rs`、`lib.rs`、`AutosaveGuardView.tsx`）：
+   - 已实现：内置跨平台原生闲时自动保存守护（Windows 端零依赖调用 `user32` / `kernel32` FFI：`GetLastInputInfo`、`GetForegroundWindow`、`GetAsyncKeyState` 防抢笔检测与 `SendInput` 发送 `Ctrl+S`），事件记录持久化至 `autosave-idle-events.json`；命中已知磁盘路径的保存请求自动写入 `bridges/idle-document-history.json`（L1）并启动 24 秒 `mtime` 稳定核验升级至 L2，无缝接入严格重开核验列表。
+   - 实机验收点：开启闲时守护（先「仅观察」→「仅提醒」→「自动保存」），验证重启后事件历史不丢失、停笔 3 秒触发一次且挂机不重复触发。
 3. **桌面快捷方式一键创建与 NSIS 中文安装向导**（`v2/crates/core-system/src/shortcut.rs`、`tauri.conf.json`）：
    - 已实现：新增 `get_desktop_shortcut_status` / `create_desktop_shortcut` / `remove_desktop_shortcut` 三个 Tauri 命令，并在工作台顶部与「系统维护 → 桌面快捷方式」提供一键「添加到桌面 / 重新生成 / 移除」入口。
    - Windows 端使用 `[Environment]::GetFolderPath('Desktop')` 自动兼容 OneDrive 重定向桌面路径，通过环境变量传参给 `WScript.Shell` 生成 `创作工具箱 v2.lnk`（无命令注入、中文路径安全）。

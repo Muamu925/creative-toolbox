@@ -9,16 +9,17 @@ use core_autosave::{
     attach_bridge_state as attach_autosave_bridge_state,
     default_index_path as autosave_default_index_path,
     idle_engine::{
-        dispatch_save_shortcut, load_idle_config, normalize_rule as normalize_idle_rule,
-        probe_foreground_observation, save_idle_config, IdleActivityEvent, IdleActivityKind,
-        IdleAutosaveConfig, IdleGuardEngine, IdleGuardMode, IdleRule, IdleRuntimeSnapshot,
-        TickDecision,
+        dispatch_save_shortcut, load_idle_config, load_idle_events,
+        normalize_rule as normalize_idle_rule, probe_foreground_observation, save_idle_config,
+        save_idle_events, IdleActivityEvent, IdleActivityKind, IdleAutosaveConfig, IdleGuardEngine,
+        IdleGuardMode, IdleRule, IdleRuntimeSnapshot, TickDecision,
     },
     inspect_autosave_index, load_verification_state as load_autosave_verifications,
-    mark_reopen_verified as set_autosave_reopen_verified,
+    mark_reopen_verified_with_bridge as set_autosave_reopen_verified_with_bridge,
+    merge_idle_document_history, record_idle_document_event,
     save_guard_config as save_autosave_guard_bridge_config,
     save_verification_state as save_autosave_verifications, AutosaveError, AutosaveSnapshot,
-    AutosaveVerificationState,
+    AutosaveVerificationState, WriteStatus,
 };
 use core_cleaner::{
     execute_cleanup as run_storage_cleanup, scan_storage as run_storage_scan, CleanerError,
@@ -472,6 +473,9 @@ impl AppContext {
             storage::load_or_recover(&data_dir.join(LAUNCHER_STATE_FILE))?;
         let (autosave_verifications, autosave_backup) = load_autosave_verifications(&data_dir)?;
         let (idle_autosave_config, idle_autosave_backup) = load_idle_config(&data_dir)?;
+        let (idle_autosave_events, idle_events_backup) = load_idle_events(&data_dir)?;
+        let mut idle_engine = IdleGuardEngine::default();
+        idle_engine.hydrate_from_log(idle_autosave_events);
         let (font_shelf, fonts_backup) = load_font_shelf_state(&data_dir)?;
         let (activity, activity_backup) = load_activity_state(&data_dir)?;
         let (assistant, assistant_backup) = load_assistant_config(&data_dir)?;
@@ -496,7 +500,7 @@ impl AppContext {
             autosave_index_path: autosave_default_index_path(),
             autosave_verifications: Mutex::new(autosave_verifications),
             idle_autosave_config: Mutex::new(idle_autosave_config),
-            idle_autosave_engine: Mutex::default(),
+            idle_autosave_engine: Mutex::new(idle_engine),
             idle_worker_active: Arc::new(AtomicBool::new(false)),
             font_shelf: Mutex::new(font_shelf),
             font_activations: Mutex::default(),
@@ -518,6 +522,7 @@ impl AppContext {
                 launcher_backup,
                 autosave_backup,
                 idle_autosave_backup,
+                idle_events_backup,
                 fonts_backup,
                 activity_backup,
                 assistant_backup,
@@ -1223,6 +1228,7 @@ fn autosave_snapshot(
     verifications: &AutosaveVerificationState,
 ) -> AutosaveSnapshot {
     let mut snapshot = inspect_autosave_index(&ctx.autosave_index_path, verifications);
+    merge_idle_document_history(&mut snapshot, &ctx.data_dir, verifications);
     attach_autosave_bridge_state(&mut snapshot, &ctx.data_dir);
     snapshot
 }
@@ -1275,9 +1281,10 @@ pub async fn mark_autosave_reopen_verified(
     blocking(move || {
         let mut guard = lock(&ctx.autosave_verifications)?;
         let mut next = guard.clone();
-        set_autosave_reopen_verified(
+        set_autosave_reopen_verified_with_bridge(
             &mut next,
             &ctx.autosave_index_path,
+            Some(&ctx.data_dir),
             &doc_path,
             observed_mtime,
             verified,
@@ -1317,6 +1324,97 @@ fn build_idle_snapshot(ctx: &AppContext) -> Result<IdleRuntimeSnapshot> {
     let aip_active = is_aip_coordinator_recently_active(&ctx.data_dir);
     Ok(engine.snapshot(&cfg, running, aip_active))
 }
+
+fn read_file_mtime_secs(path: &str) -> Option<f64> {
+    fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64())
+}
+
+fn spawn_idle_disk_mtime_watcher(
+    data_dir: PathBuf,
+    doc_path: String,
+    requested_at: f64,
+    baseline_mtime: Option<f64>,
+    app: Option<AppHandle>,
+) {
+    let _ = record_idle_document_event(
+        &data_dir,
+        &doc_path,
+        WriteStatus::Requested,
+        requested_at,
+        baseline_mtime,
+    );
+    std::thread::spawn(move || {
+        let mut observed_new_mtime: Option<f64> = None;
+        let mut stable_ticks = 0u8;
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_secs(2));
+            let current = read_file_mtime_secs(&doc_path);
+            let changed = match (baseline_mtime, current) {
+                (Some(prev), Some(now)) => now > prev + 0.001,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if changed {
+                if observed_new_mtime
+                    .map(|m| (m - current.unwrap_or(0.0)).abs() <= 0.001)
+                    .unwrap_or(false)
+                {
+                    stable_ticks += 1;
+                } else {
+                    observed_new_mtime = current;
+                    stable_ticks = 1;
+                }
+                if stable_ticks >= 2 {
+                    let _ = record_idle_document_event(
+                        &data_dir,
+                        &doc_path,
+                        WriteStatus::Updated,
+                        requested_at,
+                        observed_new_mtime,
+                    );
+                    if let Some(handle) = &app {
+                        let _ = handle.emit("autosave-snapshot-updated", &doc_path);
+                    }
+                    return;
+                }
+            }
+        }
+        let final_status = if observed_new_mtime.is_some() {
+            WriteStatus::Updated
+        } else {
+            WriteStatus::Unconfirmed
+        };
+        let _ = record_idle_document_event(
+            &data_dir,
+            &doc_path,
+            final_status,
+            requested_at,
+            observed_new_mtime.or(baseline_mtime),
+        );
+        if let Some(handle) = &app {
+            let _ = handle.emit("autosave-snapshot-updated", &doc_path);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn send_idle_reminder_notification(app_name: &str, idle_secs: f64) {
+    let body = format!("{app_name} 已空闲 {idle_secs:.1}s，建议按 ⌘S 保存当前文档");
+    let script = r#"on run argv
+display notification (item 1 of argv) with title "创作工具箱 · 闲时保存提醒"
+end run"#;
+    let _ = Command::new("/usr/bin/osascript")
+        .args(["-e", script, &body])
+        .output();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn send_idle_reminder_notification(_app_name: &str, _idle_secs: f64) {}
 
 pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>) {
     let should_run = lock(&ctx.idle_autosave_config)
@@ -1400,6 +1498,7 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                                 if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
                                     eng.total_reminders = eng.total_reminders.saturating_add(1);
                                 }
+                                send_idle_reminder_notification(&app_name, idle_rounded);
                                 Some(IdleActivityEvent {
                                     timestamp: now_iso,
                                     rule_id,
@@ -1414,11 +1513,26 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                             }
                             IdleGuardMode::Autosave => {
                                 if let Some(rule) = cfg.rules.iter().find(|r| r.id == rule_id) {
+                                    let baseline_mtime = obs
+                                        .document_path
+                                        .as_deref()
+                                        .and_then(read_file_mtime_secs);
+                                    let requested_at =
+                                        chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
                                     match dispatch_save_shortcut(rule) {
                                         Ok(()) => {
                                             if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
                                                 eng.total_saves_sent =
                                                     eng.total_saves_sent.saturating_add(1);
+                                            }
+                                            if let Some(doc_path) = obs.document_path.clone() {
+                                                spawn_idle_disk_mtime_watcher(
+                                                    ctx.data_dir.clone(),
+                                                    doc_path,
+                                                    requested_at,
+                                                    baseline_mtime,
+                                                    app.clone(),
+                                                );
                                             }
                                             Some(IdleActivityEvent {
                                                 timestamp: now_iso,
@@ -1427,9 +1541,15 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                                                 window_title: obs.window_title.clone(),
                                                 idle_secs: idle_rounded,
                                                 kind: IdleActivityKind::SaveSent,
-                                                message: format!(
-                                                    "已向 {app_name} 发送闲时保存快捷键（空闲 {idle_rounded}s）"
-                                                ),
+                                                message: if obs.document_path.is_some() {
+                                                    format!(
+                                                        "已向 {app_name} 发送闲时保存快捷键并启动磁盘落盘核验（空闲 {idle_rounded}s）"
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "已向 {app_name} 发送闲时保存快捷键（空闲 {idle_rounded}s）"
+                                                    )
+                                                },
                                             })
                                         }
                                         Err(err) => Some(IdleActivityEvent {
@@ -1452,8 +1572,14 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                 };
 
                 if let Some(ev) = maybe_event {
-                    if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
+                    let persisted = if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
                         eng.push_event(ev.clone());
+                        Some(eng.to_persisted_log())
+                    } else {
+                        None
+                    };
+                    if let Some(log) = persisted {
+                        let _ = save_idle_events(&ctx.data_dir, &log);
                     }
                     if let Some(handle) = &app {
                         let _ = handle.emit("autosave-idle-event", &ev);
@@ -1543,7 +1669,12 @@ pub async fn delete_idle_autosave_rule(
 pub async fn clear_idle_autosave_events(ctx: Context<'_>) -> Result<IdleRuntimeSnapshot> {
     let ctx = Arc::clone(&ctx);
     blocking(move || {
-        lock(&ctx.idle_autosave_engine)?.clear_events();
+        let log = {
+            let mut eng = lock(&ctx.idle_autosave_engine)?;
+            eng.clear_events();
+            eng.to_persisted_log()
+        };
+        save_idle_events(&ctx.data_dir, &log)?;
         build_idle_snapshot(&ctx)
     })
     .await
@@ -1756,6 +1887,95 @@ pub async fn toggle_font_temp_activation(
             activations.deactivate(&font_id);
         }
         Ok(scan_font_shelf(&ctx.data_dir, &state, &activations, true))
+    })
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FontPreviewBytes {
+    pub font_id: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn read_font_preview_bytes(
+    ctx: Context<'_>,
+    font_id: String,
+) -> Result<FontPreviewBytes> {
+    const MAX_FONT_PREVIEW_BYTES: u64 = 25 * 1024 * 1024;
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let state = lock(&ctx.font_shelf)?.clone();
+        let activations = lock(&ctx.font_activations)?;
+        let local_snap = scan_font_shelf(&ctx.data_dir, &state, &activations, false);
+        let target = local_snap
+            .fonts
+            .iter()
+            .find(|f| f.id == font_id && f.source == FontSource::LocalFolder)
+            .ok_or_else(|| {
+                ApiError::new("not_found", format!("未在本地字体库中找到：{font_id}"))
+            })?;
+        let path = Path::new(&target.path);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let mime = match ext.as_str() {
+            "ttf" => "font/ttf",
+            "otf" => "font/otf",
+            "woff" => "font/woff",
+            "woff2" => "font/woff2",
+            _ => {
+                return Err(ApiError::new(
+                    "unsupported_format",
+                    format!("浏览器 FontFace 暂不支持 .{ext} 容器直接预览"),
+                ))
+            }
+        };
+        let meta = fs::metadata(path)
+            .map_err(|e| ApiError::new("io_error", format!("读取字体文件失败：{e}")))?;
+        if !meta.is_file() {
+            return Err(ApiError::new("invalid_path", "目标字体不是有效文件"));
+        }
+        if meta.len() > MAX_FONT_PREVIEW_BYTES {
+            return Err(ApiError::new(
+                "file_too_large",
+                "字体文件超过 25 MiB 实时预览上限",
+            ));
+        }
+        let bytes = fs::read(path)
+            .map_err(|e| ApiError::new("io_error", format!("读取字体字节失败：{e}")))?;
+        Ok(FontPreviewBytes {
+            font_id,
+            mime: mime.to_string(),
+            data_base64: encode_base64_standard(&bytes),
+        })
     })
     .await
 }

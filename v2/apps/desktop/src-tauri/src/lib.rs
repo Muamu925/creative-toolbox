@@ -68,6 +68,169 @@ fn setup_minimal_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn register_macos_global_hotkeys(app_handle: tauri::AppHandle) {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct EventTypeSpec {
+        event_class: u32,
+        event_kind: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct EventHotKeyID {
+        signature: u32,
+        id: u32,
+    }
+
+    type EventHandlerFn =
+        extern "C" fn(next_handler: *mut c_void, event: *mut c_void, user_data: *mut c_void) -> i32;
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn GetApplicationEventTarget() -> *mut c_void;
+        fn InstallEventHandler(
+            in_target: *mut c_void,
+            in_handler: EventHandlerFn,
+            in_num_types: usize,
+            in_list: *const EventTypeSpec,
+            in_user_data: *mut c_void,
+            out_ref: *mut *mut c_void,
+        ) -> i32;
+        fn GetEventParameter(
+            in_event: *mut c_void,
+            in_name: u32,
+            in_desired_type: u32,
+            out_actual_type: *mut u32,
+            in_buffer_size: usize,
+            out_actual_size: *mut usize,
+            out_data: *mut c_void,
+        ) -> i32;
+        fn RegisterEventHotKey(
+            in_hot_key_code: u32,
+            in_hot_key_modifiers: u32,
+            in_hot_key_id: EventHotKeyID,
+            in_target: *mut c_void,
+            in_options: u32,
+            out_ref: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    const EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
+    const EVENT_HOTKEY_PRESSED: u32 = 5;
+    const EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+    const TYPE_EVENT_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
+    const HOTKEY_SIGNATURE: u32 = u32::from_be_bytes(*b"CTV2");
+    const CMD_KEY: u32 = 0x0100;
+    const OPTION_KEY: u32 = 0x0800;
+    const VK_ANSI_J: u32 = 38;
+    const VK_ANSI_H: u32 = 4;
+    const HOTKEY_AI: u32 = 1;
+    const HOTKEY_HUD: u32 = 2;
+
+    extern "C" fn on_hotkey(
+        _next_handler: *mut c_void,
+        event: *mut c_void,
+        user_data: *mut c_void,
+    ) -> i32 {
+        if user_data.is_null() || event.is_null() {
+            return 0;
+        }
+        let mut hk_id = EventHotKeyID {
+            signature: 0,
+            id: 0,
+        };
+        let status = unsafe {
+            GetEventParameter(
+                event,
+                EVENT_PARAM_DIRECT_OBJECT,
+                TYPE_EVENT_HOTKEY_ID,
+                std::ptr::null_mut(),
+                std::mem::size_of::<EventHotKeyID>(),
+                std::ptr::null_mut(),
+                (&mut hk_id as *mut EventHotKeyID).cast::<c_void>(),
+            )
+        };
+        if status != 0 || hk_id.signature != HOTKEY_SIGNATURE {
+            return 0;
+        }
+        let app_handle = unsafe { &*(user_data as *const tauri::AppHandle) };
+        match hk_id.id {
+            HOTKEY_AI => {
+                let _ = commands::toggle_floating_window_impl(
+                    app_handle,
+                    "assistant-float",
+                    "创作工具箱 · 智能助手",
+                    "index.html?window=assistant",
+                    388.0,
+                    560.0,
+                );
+            }
+            HOTKEY_HUD => {
+                let _ = commands::toggle_floating_window_impl(
+                    app_handle,
+                    "telemetry-hud",
+                    "创作工具箱 · 设备监测",
+                    "index.html?window=hud",
+                    326.0,
+                    246.0,
+                );
+            }
+            _ => {}
+        }
+        0
+    }
+
+    let target = unsafe { GetApplicationEventTarget() };
+    if target.is_null() {
+        return;
+    }
+    let spec = EventTypeSpec {
+        event_class: EVENT_CLASS_KEYBOARD,
+        event_kind: EVENT_HOTKEY_PRESSED,
+    };
+    let leaked_handle = Box::into_raw(Box::new(app_handle)).cast::<c_void>();
+    let mut handler_ref: *mut c_void = std::ptr::null_mut();
+    let installed = unsafe {
+        InstallEventHandler(target, on_hotkey, 1, &spec, leaked_handle, &mut handler_ref)
+    };
+    if installed != 0 {
+        unsafe {
+            drop(Box::from_raw(leaked_handle.cast::<tauri::AppHandle>()));
+        }
+        return;
+    }
+    let mods = CMD_KEY | OPTION_KEY;
+    let mut ai_ref: *mut c_void = std::ptr::null_mut();
+    let mut hud_ref: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        let _ = RegisterEventHotKey(
+            VK_ANSI_J,
+            mods,
+            EventHotKeyID {
+                signature: HOTKEY_SIGNATURE,
+                id: HOTKEY_AI,
+            },
+            target,
+            0,
+            &mut ai_ref,
+        );
+        let _ = RegisterEventHotKey(
+            VK_ANSI_H,
+            mods,
+            EventHotKeyID {
+                signature: HOTKEY_SIGNATURE,
+                id: HOTKEY_HUD,
+            },
+            target,
+            0,
+            &mut hud_ref,
+        );
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn spawn_windows_global_hotkeys(app_handle: tauri::AppHandle) {
     #[allow(dead_code)]
@@ -167,6 +330,8 @@ pub fn run() {
             if let Err(err) = setup_minimal_tray(app) {
                 eprintln!("初始化最小托盘图标失败（不影响主窗口）：{err}");
             }
+            #[cfg(target_os = "macos")]
+            register_macos_global_hotkeys(app.handle().clone());
             #[cfg(target_os = "windows")]
             spawn_windows_global_hotkeys(app.handle().clone());
             Ok(())
@@ -218,6 +383,7 @@ pub fn run() {
             commands::create_font_group,
             commands::update_font_metadata,
             commands::toggle_font_temp_activation,
+            commands::read_font_preview_bytes,
             commands::export_font_glyph_index,
             commands::get_aip_bridge_status,
             commands::detect_illustrator_hosts,

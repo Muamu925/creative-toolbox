@@ -249,3 +249,12 @@ export async function listenIdleAutosaveEvents(
     handler(e.payload);
   });
 }
+
+export async function listenAutosaveSnapshotUpdates(
+  handler: (docPath: string) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("autosave-snapshot-updated", (e) => {
+    handler(e.payload);
+  });
+}
