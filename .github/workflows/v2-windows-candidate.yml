@@ -1,0 +1,53 @@
+name: v2 Windows NSIS candidate
+
+on:
+  push:
+    branches:
+      - "codex/v2-windows-nsis-verify"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: v2
+        shell: pwsh
+    env:
+      CI: "true"
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install build dependencies
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+      - name: Check frontend and manifest merge
+        run: |
+          pnpm --dir apps/desktop typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/validate-plugins.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/release-pack.test.mjs
+      - name: Run locked Rust workspace tests
+        run: cargo test --workspace --locked
+      - name: Check Windows Clippy diagnostics
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build Windows x64 NSIS installer
+        run: pnpm --dir apps/desktop tauri build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: v2-windows-x86_64-nsis
+          if-no-files-found: error
+          path: v2/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe

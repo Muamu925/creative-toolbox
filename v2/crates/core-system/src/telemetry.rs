@@ -943,26 +943,39 @@ fn collect_windows_system_health(
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const PS_TELEMETRY: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$os = Get-CimInstance Win32_OperatingSystem | Select-Object -First 1
-$disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" | Select-Object -First 1
-$batt = Get-CimInstance Win32_Battery | Select-Object -First 1
-$pf = Get-CimInstance Win32_PageFileUsage | Select-Object -First 1
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$cpuName = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0', 'ProcessorNameString', $null)
+$cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -Property PercentProcessorTime
+$systemDrive = [Environment]::GetEnvironmentVariable('SystemDrive')
+$disk = if ($systemDrive) { try { [IO.DriveInfo]::new($systemDrive + '\') } catch {} }
+$memory = try {
+  Add-Type -AssemblyName Microsoft.VisualBasic
+  [Microsoft.VisualBasic.Devices.ComputerInfo]::new()
+} catch {}
+$power = try {
+  Add-Type -AssemblyName System.Windows.Forms
+  [Windows.Forms.SystemInformation]::PowerStatus
+} catch {}
+$hasBattery = $power -and -not ($power.BatteryChargeStatus -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery)
+$pf = Get-CimInstance Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage
 $procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object {
   @{ name = $_.ProcessName; cpu_percent = 0; memory_mb = [int]([math]::Round($_.WorkingSet64 / 1MB)) }
 })
 $out = @{
-  cpu_name = if ($cpu) { $cpu.Name } else { $null }
-  cpu_percent = if ($cpu -and $null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { $null }
-  mem_total_kb = if ($os) { [uint64]$os.TotalVisibleMemorySize } else { $null }
-  mem_free_kb = if ($os) { [uint64]$os.FreePhysicalMemory } else { $null }
-  swap_total_mb = if ($pf) { [uint64]$pf.AllocatedBaseSize } else { $null }
-  swap_used_mb = if ($pf) { [uint64]$pf.CurrentUsage } else { $null }
-  disk_mount = if ($disk) { $disk.DeviceID } else { 'C:' }
-  disk_total_bytes = if ($disk) { [uint64]$disk.Size } else { $null }
-  disk_free_bytes = if ($disk) { [uint64]$disk.FreeSpace } else { $null }
-  battery_percent = if ($batt -and $null -ne $batt.EstimatedChargeRemaining) { [int]$batt.EstimatedChargeRemaining } else { $null }
-  battery_status = if ($batt -and $null -ne $batt.BatteryStatus) { [int]$batt.BatteryStatus } else { $null }
+  cpu_name = $cpuName
+  cpu_percent = if ($cpu -and $null -ne $cpu.PercentProcessorTime) { [double]$cpu.PercentProcessorTime } else { $null }
+  mem_total_kb = if ($memory) { [uint64]($memory.TotalPhysicalMemory / 1KB) } else { $null }
+  mem_free_kb = if ($memory) { [uint64]($memory.AvailablePhysicalMemory / 1KB) } else { $null }
+  swap_total_mb = if ($pf) { [uint64](($pf | Measure-Object AllocatedBaseSize -Sum).Sum) } else { $null }
+  swap_used_mb = if ($pf) { [uint64](($pf | Measure-Object CurrentUsage -Sum).Sum) } else { $null }
+  disk_mount = $systemDrive
+  disk_total_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.TotalSize } else { $null }
+  disk_free_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.AvailableFreeSpace } else { $null }
+  battery_percent = if ($hasBattery -and $power.BatteryLifePercent -ge 0 -and $power.BatteryLifePercent -le 1) {
+    [int]($power.BatteryLifePercent * 100)
+  } else { $null }
+  battery_status = if ($hasBattery -and $power.PowerLineStatus -eq 'Online') { 2 }
+    elseif ($hasBattery -and $power.PowerLineStatus -eq 'Offline') { 1 } else { $null }
   top_processes = $procs
 }
 $out | ConvertTo-Json -Compress -Depth 4

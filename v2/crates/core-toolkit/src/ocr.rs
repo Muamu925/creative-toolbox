@@ -100,6 +100,7 @@ struct RawJxaVisionOut {
 
 #[cfg(target_os = "windows")]
 const WIN_OCR_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
@@ -113,7 +114,14 @@ function Await($WinRtTask, $ResultType) {
   $netTask.Wait(-1) | Out-Null
   return $netTask.Result
 }
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:CT_OCR_IMAGE)) ([Windows.Storage.StorageFile])
+$imagePath = $env:CT_OCR_IMAGE
+# WinRT accepts DOS and UNC paths, whereas Rust canonicalize returns verbatim paths.
+if ($imagePath.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+  $imagePath = '\\' + $imagePath.Substring(8)
+} elseif ($imagePath.StartsWith('\\?\')) {
+  $imagePath = $imagePath.Substring(4)
+}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($imagePath)) ([Windows.Storage.StorageFile])
 $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
