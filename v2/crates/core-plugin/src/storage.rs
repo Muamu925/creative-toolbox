@@ -6,11 +6,32 @@ use std::path::{Path, PathBuf};
 use tempfile::{Builder, NamedTempFile};
 
 pub fn read_state<T: DeserializeOwned + Default>(path: &Path) -> Result<T, StateError> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(err) => Err(err.into()),
-    }
+    #[cfg(windows)]
+    let bytes = {
+        let mut attempt = 0u32;
+        loop {
+            match fs::read(path) {
+                Ok(b) => break b,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+                Err(err)
+                    if attempt < 8
+                        && matches!(err.raw_os_error(), Some(5 | 32))
+                        && !path.is_dir() =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5 * u64::from(attempt)));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+    };
+    #[cfg(not(windows))]
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// Caller holds the data-directory lock throughout startup and subsequent edits.
@@ -49,8 +70,31 @@ pub fn save_state<T: Serialize>(path: &Path, value: &T) -> Result<(), StateError
     serde_json::to_writer_pretty(&mut file, value)?;
     file.flush()?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        let mut pending = file;
+        let mut attempt = 0u32;
+        loop {
+            match pending.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(err)
+                    if attempt < 10
+                        && matches!(err.error.raw_os_error(), Some(5 | 32))
+                        && !path.is_dir() =>
+                {
+                    attempt += 1;
+                    pending = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(5 * u64::from(attempt)));
+                }
+                Err(err) => return Err(err.error.into()),
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
 }
 
 pub fn lock_file(path: &Path) -> io::Result<File> {
