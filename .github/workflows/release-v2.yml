@@ -29,7 +29,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS (darwin-aarch64)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 

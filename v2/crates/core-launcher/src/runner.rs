@@ -95,9 +95,9 @@ fn resolve_target_path(profile: &LauncherProfile) -> Result<PathBuf, LauncherErr
         AppTargetKind::MacosApp => {
             #[cfg(not(target_os = "macos"))]
             {
-                return Err(LauncherError::UnsupportedPlatform(
+                Err(LauncherError::UnsupportedPlatform(
                     "macOS .app 档案仅支持在 macOS 上运行".into(),
-                ));
+                ))
             }
             #[cfg(target_os = "macos")]
             {
