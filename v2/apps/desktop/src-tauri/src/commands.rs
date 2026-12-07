@@ -1725,6 +1725,7 @@ impl Drop for AppContext {
                 let _ = child.wait();
             }
         }
+        let _ = self._data_lock.unlock();
     }
 }
 

@@ -464,6 +464,7 @@ pub fn probe_running_creative_apps() -> (Vec<DetectedCreativeApp>, bool) {
     }
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Default)]
 struct DetailedMemoryBreakdown {
     active_bytes: Option<u64>,
@@ -471,6 +472,7 @@ struct DetailedMemoryBreakdown {
     compressed_bytes: Option<u64>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_vm_stat_breakdown(output: &str) -> DetailedMemoryBreakdown {
     let mut page_size: u64 = 16384;
     let mut active_pages: Option<u64> = None;
@@ -619,6 +621,7 @@ pub fn parse_ioreg_battery_output(output: &str) -> ParsedBatteryDetails {
     details
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_thermal_state(output: &str) -> String {
     let lower = output.to_ascii_lowercase();
     if let Some(pos) = lower.find("cpu_speed_limit") {
@@ -641,6 +644,7 @@ fn parse_thermal_state(output: &str) -> String {
     "normal".to_string()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn sample_network_rates_macos() -> (Option<u64>, Option<u64>) {
     static PREV: OnceLock<Mutex<Option<(Instant, u64, u64)>>> = OnceLock::new();
     let Some(output) = run_stdout("netstat", &["-ibn"]) else {
@@ -691,6 +695,7 @@ fn sample_network_rates_macos() -> (Option<u64>, Option<u64>) {
     rates
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn probe_top_processes_macos() -> Vec<ProcessUsageEntry> {
     let Some(output) = run_stdout("ps", &["-Arcwwwxo", "%cpu,rss,comm"]) else {
         return Vec::new();
