@@ -371,6 +371,7 @@ pub struct AppContext {
     plugins: Mutex<PluginStore>,
     runtimes: Mutex<RuntimesState>,
     launcher: Mutex<LauncherState>,
+    autosave_index_path: PathBuf,
     autosave_verifications: Mutex<AutosaveVerificationState>,
     font_shelf: Mutex<FontShelfState>,
     font_activations: Mutex<TempActivationManager>,
@@ -467,6 +468,7 @@ impl AppContext {
             plugins: Mutex::new(PluginStore { state, registry }),
             runtimes: Mutex::new(runtimes),
             launcher: Mutex::new(launcher),
+            autosave_index_path: autosave_default_index_path(),
             autosave_verifications: Mutex::new(autosave_verifications),
             font_shelf: Mutex::new(font_shelf),
             font_activations: Mutex::default(),
@@ -1132,8 +1134,11 @@ pub async fn save_rest_reminder_settings(
 
 // ── Autosave Guard (Read-Only Adapter + Reopen Verification) ────────────────
 
-fn autosave_snapshot(ctx: &AppContext, verifications: &AutosaveVerificationState) -> AutosaveSnapshot {
-    let mut snapshot = inspect_autosave_index(&autosave_default_index_path(), verifications);
+fn autosave_snapshot(
+    ctx: &AppContext,
+    verifications: &AutosaveVerificationState,
+) -> AutosaveSnapshot {
+    let mut snapshot = inspect_autosave_index(&ctx.autosave_index_path, verifications);
     attach_autosave_bridge_state(&mut snapshot, &ctx.data_dir);
     snapshot
 }
@@ -1188,7 +1193,7 @@ pub async fn mark_autosave_reopen_verified(
         let mut next = guard.clone();
         set_autosave_reopen_verified(
             &mut next,
-            &autosave_default_index_path(),
+            &ctx.autosave_index_path,
             &doc_path,
             observed_mtime,
             verified,
@@ -3151,14 +3156,36 @@ mod ipc_tests {
     fn invoke_system_autosave_fonts_and_assistant_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let fonts_dir = tmp.path().join("local-fonts");
+        let poster = tmp.path().join("核验 测试.ai");
         fs::create_dir_all(&fonts_dir).unwrap();
         fs::write(fonts_dir.join("EditorialSans-Bold.otf"), b"stub-font").unwrap();
+        fs::write(&poster, b"temporary poster").unwrap();
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(3)
             .unwrap();
-        let ctx = AppContext::initialize(tmp.path().into(), root.into()).unwrap();
+        let mut ctx = AppContext::initialize(tmp.path().into(), root.into()).unwrap();
+        ctx.autosave_index_path = tmp.path().join("index.json");
+        fs::write(
+            &ctx.autosave_index_path,
+            serde_json::to_vec(&json!({
+                "schema": 1,
+                "documents": [{
+                    "path": poster,
+                    "status": "updated",
+                    "recordedAt": 1234.0
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        save_autosave_guard_bridge_config(&ctx.data_dir, false, 10, true).unwrap();
+        fs::write(
+            ctx.bridges_dir.join("aip-autosave-heartbeat.json"),
+            br#"{"last_tick_ts":1234,"save_count":2}"#,
+        )
+        .unwrap();
         let app = mock_builder()
             .manage(Arc::new(ctx))
             .invoke_handler(tauri::generate_handler![
@@ -3225,13 +3252,21 @@ mod ipc_tests {
 
         // 2. Autosave Guard
         let autosave = invoke("get_autosave_status", json!({})).unwrap();
-        assert!(autosave["index_path"].is_string());
+        let mtime = autosave["documents"][0]["disk_modified_at"].as_f64().unwrap();
+        let stale = invoke(
+            "mark_autosave_reopen_verified",
+            json!({ "docPath": poster, "observedMtime": mtime - 60.0, "verified": true }),
+        )
+        .unwrap_err();
+        assert_eq!(stale["code"], "stale_evidence");
         let verified = invoke(
             "mark_autosave_reopen_verified",
-            json!({ "docPath": "/tmp/poster.ai", "observedMtime": 1234.0, "verified": true }),
+            json!({ "docPath": poster, "observedMtime": mtime, "verified": true }),
         )
         .unwrap();
-        assert!(verified["checked_at"].is_string());
+        assert_eq!(verified["documents"][0]["evidence_level"], 3);
+        assert_eq!(verified["guard_config"]["interval_minutes"], 10);
+        assert_eq!(verified["plugin_heartbeat"]["save_count"], 2);
 
         // 3. Font Shelf & .aip Bridge
         let added = invoke(
