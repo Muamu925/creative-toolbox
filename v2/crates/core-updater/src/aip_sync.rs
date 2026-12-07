@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
+#[cfg(any(target_os = "macos", test))]
+use std::fs;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +57,8 @@ fn locate_bundled_aip_binary(resources_dir: &Path) -> Option<PathBuf> {
 /// Adobe Illustrator plugin directories on macOS so users are gently notified after an app upgrade.
 pub fn inspect_aip_sync_status(resources_dir: &Path) -> AipSyncReport {
     let bundled_sha256 = locate_bundled_aip_binary(resources_dir).and_then(|p| sha256_file(&p));
-    let mut hosts = Vec::new();
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut hosts: Vec<AipHostSyncItem> = Vec::new();
 
     #[cfg(target_os = "macos")]
     {

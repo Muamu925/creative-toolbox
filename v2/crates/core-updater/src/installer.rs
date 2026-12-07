@@ -400,9 +400,9 @@ pub fn spawn_macos_atomic_replace_and_relaunch(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = staged_app;
-        return Err(UpdaterError::UnsupportedPlatform(
+        Err(UpdaterError::UnsupportedPlatform(
             "自动替换与热重启当前仅支持 macOS".to_string(),
-        ));
+        ))
     }
 
     #[cfg(target_os = "macos")]

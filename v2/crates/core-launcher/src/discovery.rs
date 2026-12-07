@@ -166,6 +166,7 @@ pub(crate) fn discover_windows_apps_in(roots: &[PathBuf]) -> Vec<DiscoveredApp> 
     apps
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn list_non_sensitive_subdir_hints(config_dir: &Path) -> Vec<String> {
     let mut hints = Vec::new();
     for sub in ["profiles", "instances", "workspaces"] {
@@ -195,7 +196,7 @@ pub fn detect_linked_tools() -> Vec<LinkedToolStatus> {
     // Windows 版本按产品规划暂不包含 CC Switch / Cockpit Tools 等切号联动功能。
     #[cfg(target_os = "windows")]
     {
-        return Vec::new();
+        Vec::new()
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -252,6 +253,7 @@ pub fn detect_linked_tools() -> Vec<LinkedToolStatus> {
     }
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(crate) fn detect_single_tool(
     tool: LinkedAccountTool,
     name: &str,

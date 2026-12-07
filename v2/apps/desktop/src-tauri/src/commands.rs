@@ -1257,6 +1257,7 @@ pub struct AipBridgeStatus {
 }
 
 fn detect_installed_aip_bundles() -> Vec<String> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut paths = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -2416,7 +2417,8 @@ pub struct IllustratorHostInfo {
 #[tauri::command]
 pub async fn detect_illustrator_hosts() -> Result<Vec<IllustratorHostInfo>> {
     blocking(move || {
-        let mut hosts = Vec::new();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut hosts: Vec<IllustratorHostInfo> = Vec::new();
         #[cfg(target_os = "macos")]
         {
             if let Ok(entries) = fs::read_dir("/Applications") {
@@ -2448,6 +2450,7 @@ pub async fn detect_illustrator_hosts() -> Result<Vec<IllustratorHostInfo>> {
     .await
 }
 
+#[cfg(target_os = "macos")]
 fn locate_built_aip_source(resources_dir: &Path) -> Option<PathBuf> {
     let candidates = [
         resources_dir.join("native-extensions/illustrator-aip/CTTextRecovery.aip"),
@@ -2531,11 +2534,11 @@ pub async fn install_aip_plugin(ctx: Context<'_>, plugins_dir: String) -> Result
     blocking(move || {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = plugins_dir;
-            return Err(ApiError::new(
+            let _ = (&ctx, plugins_dir);
+            Err(ApiError::new(
                 "unsupported_platform",
                 "当前一键部署仅支持 macOS Adobe Illustrator",
-            ));
+            ))
         }
 
         #[cfg(target_os = "macos")]

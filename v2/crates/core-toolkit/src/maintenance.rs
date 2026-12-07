@@ -147,12 +147,12 @@ pub fn scan_installed_apps_and_leftovers() -> Result<Vec<InstalledAppAudit>, Too
             }
         }
         results.sort_by_key(|a| std::cmp::Reverse(a.leftover_bytes));
-        return Ok(results);
+        Ok(results)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        return Ok(Vec::new());
+        Ok(Vec::new())
     }
 
     #[cfg(target_os = "macos")]
@@ -646,12 +646,12 @@ pub fn check_brew_updates() -> BrewUpdateReport {
         };
         let text = String::from_utf8_lossy(&out.stdout);
         let outdated = parse_winget_upgrade_output(&text);
-        return BrewUpdateReport {
+        BrewUpdateReport {
             brew_available: true,
             outdated,
             checked_at,
             note: None,
-        };
+        }
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -717,6 +717,9 @@ mod tests {
     #[test]
     fn leftover_selections_must_still_be_in_the_catalog() {
         let home = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "windows")]
+        let cache = home.path().join("AppData/Local/TestApp");
+        #[cfg(not(target_os = "windows"))]
         let cache = home.path().join("Library/Caches/app");
         fs::create_dir_all(&cache).unwrap();
         let selected = cache.display().to_string();

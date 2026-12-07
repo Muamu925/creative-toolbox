@@ -652,6 +652,9 @@ mod tests {
     fn scans_creative_caches_and_moves_safely_to_trash() {
         let dir = tempdir().unwrap();
         let home = dir.path();
+        #[cfg(target_os = "windows")]
+        let media_cache = home.join("AppData/Roaming/Adobe/Common/Media Cache Files");
+        #[cfg(not(target_os = "windows"))]
         let media_cache = home.join("Library/Application Support/Adobe/Common/Media Cache Files");
         fs::create_dir_all(&media_cache).unwrap();
         fs::write(media_cache.join("clip-01.cfa"), vec![1u8; 4096]).unwrap();
