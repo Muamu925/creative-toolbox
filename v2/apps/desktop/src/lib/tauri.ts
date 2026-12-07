@@ -69,6 +69,13 @@ export async function importLocalPlugin(sourceDir: string): Promise<[PluginManif
   return invoke<[PluginManifest, PluginRegistry]>("import_local_plugin", { sourceDir });
 }
 
+export async function installMarketplacePlugin(
+  pluginId: string
+): Promise<[PluginManifest, PluginRegistry]> {
+  assertTauri();
+  return invoke<[PluginManifest, PluginRegistry]>("install_marketplace_plugin", { pluginId });
+}
+
 export async function runPluginAction(
   pluginId: string,
   inputFiles: string[],

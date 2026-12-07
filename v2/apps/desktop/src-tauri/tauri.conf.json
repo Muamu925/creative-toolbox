@@ -42,7 +42,8 @@
     "resources": {
       "../../../docs/": "docs/",
       "../../../plugins/": "plugins/",
-      "../../../registry/": "registry/"
+      "../../../registry/": "registry/",
+      "../../../templates/": "templates/"
     },
     "icon": [
       "icons/32x32.png",

@@ -1,3 +1,5 @@
+pub mod idle_engine;
+
 use core_plugin::storage::{load_or_recover, save_state};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

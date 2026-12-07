@@ -171,6 +171,7 @@ export interface MarketplaceIndexEntry {
   category: string;
   status: "installed" | "available" | "planned" | string;
   repo_url?: string | null;
+  template_id?: string | null;
   permissions: string[];
   tags: string[];
 }

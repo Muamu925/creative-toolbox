@@ -643,7 +643,6 @@ dependencies = [
  "dirs 6.0.0",
  "objc2-foundation",
  "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "walkdir",

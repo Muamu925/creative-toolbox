@@ -7,8 +7,14 @@ use core_assistant::{
 };
 use core_autosave::{
     attach_bridge_state as attach_autosave_bridge_state,
-    default_index_path as autosave_default_index_path, inspect_autosave_index,
-    load_verification_state as load_autosave_verifications,
+    default_index_path as autosave_default_index_path,
+    idle_engine::{
+        dispatch_save_shortcut, load_idle_config, normalize_rule as normalize_idle_rule,
+        probe_foreground_observation, save_idle_config, IdleActivityEvent, IdleActivityKind,
+        IdleAutosaveConfig, IdleGuardEngine, IdleGuardMode, IdleRule, IdleRuntimeSnapshot,
+        TickDecision,
+    },
+    inspect_autosave_index, load_verification_state as load_autosave_verifications,
     mark_reopen_verified as set_autosave_reopen_verified,
     save_guard_config as save_autosave_guard_bridge_config,
     save_verification_state as save_autosave_verifications, AutosaveError, AutosaveSnapshot,
@@ -388,6 +394,9 @@ pub struct AppContext {
     launcher: Mutex<LauncherState>,
     autosave_index_path: PathBuf,
     autosave_verifications: Mutex<AutosaveVerificationState>,
+    idle_autosave_config: Mutex<IdleAutosaveConfig>,
+    idle_autosave_engine: Mutex<IdleGuardEngine>,
+    idle_worker_active: Arc<AtomicBool>,
     font_shelf: Mutex<FontShelfState>,
     font_activations: Mutex<TempActivationManager>,
     activity: Mutex<ActivityState>,
@@ -462,6 +471,7 @@ impl AppContext {
         let (launcher, launcher_backup) =
             storage::load_or_recover(&data_dir.join(LAUNCHER_STATE_FILE))?;
         let (autosave_verifications, autosave_backup) = load_autosave_verifications(&data_dir)?;
+        let (idle_autosave_config, idle_autosave_backup) = load_idle_config(&data_dir)?;
         let (font_shelf, fonts_backup) = load_font_shelf_state(&data_dir)?;
         let (activity, activity_backup) = load_activity_state(&data_dir)?;
         let (assistant, assistant_backup) = load_assistant_config(&data_dir)?;
@@ -485,6 +495,9 @@ impl AppContext {
             launcher: Mutex::new(launcher),
             autosave_index_path: autosave_default_index_path(),
             autosave_verifications: Mutex::new(autosave_verifications),
+            idle_autosave_config: Mutex::new(idle_autosave_config),
+            idle_autosave_engine: Mutex::default(),
+            idle_worker_active: Arc::new(AtomicBool::new(false)),
             font_shelf: Mutex::new(font_shelf),
             font_activations: Mutex::default(),
             activity: Mutex::new(activity),
@@ -504,6 +517,7 @@ impl AppContext {
                 runtime_backup,
                 launcher_backup,
                 autosave_backup,
+                idle_autosave_backup,
                 fonts_backup,
                 activity_backup,
                 assistant_backup,
@@ -721,6 +735,46 @@ pub async fn import_local_plugin(
     blocking(move || {
         let mut store = lock(&ctx.plugins)?;
         let manifest = import_plugin_dir(Path::new(&source_dir), &ctx.user_plugins_dir)?;
+        Ok((manifest, ctx.rescan(&mut store)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn install_marketplace_plugin(
+    ctx: Context<'_>,
+    plugin_id: String,
+) -> Result<(PluginManifest, PluginRegistry)> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let entry = ctx
+            .marketplace
+            .plugins
+            .iter()
+            .find(|p| p.id == plugin_id)
+            .ok_or_else(|| ApiError::missing(&plugin_id))?;
+        let template_id = entry.template_id.as_deref().ok_or_else(|| {
+            ApiError::new(
+                "invalid_input",
+                format!("扩展「{}」暂未提供可一键安装的模板包", entry.name),
+            )
+        })?;
+        if template_id.is_empty()
+            || template_id.contains('/')
+            || template_id.contains('\\')
+            || template_id.contains("..")
+        {
+            return Err(ApiError::new("invalid_input", "插件模板标识不合法"));
+        }
+        let template_dir = ctx.resources_dir.join("templates").join(template_id);
+        if !template_dir.is_dir() {
+            return Err(ApiError::new(
+                "not_found",
+                format!("未找到扩展模板目录：{template_id}"),
+            ));
+        }
+        let mut store = lock(&ctx.plugins)?;
+        let manifest = import_plugin_dir(&template_dir, &ctx.user_plugins_dir)?;
         Ok((manifest, ctx.rescan(&mut store)))
     })
     .await
@@ -1232,6 +1286,265 @@ pub async fn mark_autosave_reopen_verified(
         *guard = next.clone();
         drop(guard);
         Ok(autosave_snapshot(&ctx, &next))
+    })
+    .await
+}
+
+fn is_aip_coordinator_recently_active(data_dir: &Path) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let hb_path = data_dir.join("bridges").join("aip-autosave-heartbeat.json");
+    let Ok(bytes) = fs::read(&hb_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let enabled = val.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let last_tick = val.get("last_tick_ts").and_then(Value::as_i64).unwrap_or(0);
+    if !enabled || last_tick <= 0 {
+        return false;
+    }
+    let now = chrono::Utc::now().timestamp();
+    (now - last_tick).abs() <= 180
+}
+
+fn build_idle_snapshot(ctx: &AppContext) -> Result<IdleRuntimeSnapshot> {
+    let cfg = lock(&ctx.idle_autosave_config)?.clone();
+    let engine = lock(&ctx.idle_autosave_engine)?;
+    let running = ctx.idle_worker_active.load(Ordering::Relaxed);
+    let aip_active = is_aip_coordinator_recently_active(&ctx.data_dir);
+    Ok(engine.snapshot(&cfg, running, aip_active))
+}
+
+pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>) {
+    let should_run = lock(&ctx.idle_autosave_config)
+        .map(|c| c.master_enabled)
+        .unwrap_or(false);
+    if !should_run {
+        ctx.idle_worker_active.store(false, Ordering::SeqCst);
+        return;
+    }
+    if ctx
+        .idle_worker_active
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let flag = Arc::clone(&ctx.idle_worker_active);
+    let started_at = Instant::now();
+    std::thread::spawn(move || {
+        while flag.load(Ordering::SeqCst) {
+            let cfg = match ctx.idle_autosave_config.lock() {
+                Ok(g) => g.clone(),
+                Err(_) => break,
+            };
+            if !cfg.master_enabled {
+                flag.store(false, Ordering::SeqCst);
+                break;
+            }
+            let aip_active = is_aip_coordinator_recently_active(&ctx.data_dir);
+            if let Some(obs) = probe_foreground_observation() {
+                let now_secs = started_at.elapsed().as_secs_f64();
+                let decision = ctx
+                    .idle_autosave_engine
+                    .lock()
+                    .map(|mut eng| eng.evaluate_tick(&cfg, &obs, now_secs, aip_active))
+                    .unwrap_or(TickDecision::NoMatch);
+
+                let maybe_event = match decision {
+                    TickDecision::Skipped {
+                        rule_id,
+                        kind,
+                        reason,
+                    } if !matches!(kind, IdleActivityKind::SkippedBusy) => {
+                        let app_name = cfg
+                            .rules
+                            .iter()
+                            .find(|r| r.id == rule_id)
+                            .map(|r| r.app_name.clone())
+                            .unwrap_or_else(|| obs.app_name.clone());
+                        Some(IdleActivityEvent {
+                            timestamp: chrono::Utc::now().to_rfc3339(),
+                            rule_id,
+                            app_name,
+                            window_title: obs.window_title.clone(),
+                            idle_secs: (obs.idle_secs * 10.0).round() / 10.0,
+                            kind,
+                            message: reason,
+                        })
+                    }
+                    TickDecision::Execute {
+                        rule_id,
+                        app_name,
+                        effective_mode,
+                    } => {
+                        let now_iso = chrono::Utc::now().to_rfc3339();
+                        let idle_rounded = (obs.idle_secs * 10.0).round() / 10.0;
+                        match effective_mode {
+                            IdleGuardMode::Observe => Some(IdleActivityEvent {
+                                timestamp: now_iso,
+                                rule_id,
+                                app_name: app_name.clone(),
+                                window_title: obs.window_title.clone(),
+                                idle_secs: idle_rounded,
+                                kind: IdleActivityKind::Observed,
+                                message: format!(
+                                    "观察模式：检测到 {app_name} 空闲 {idle_rounded}s（未发送快捷键）"
+                                ),
+                            }),
+                            IdleGuardMode::Notify => {
+                                if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
+                                    eng.total_reminders = eng.total_reminders.saturating_add(1);
+                                }
+                                Some(IdleActivityEvent {
+                                    timestamp: now_iso,
+                                    rule_id,
+                                    app_name: app_name.clone(),
+                                    window_title: obs.window_title.clone(),
+                                    idle_secs: idle_rounded,
+                                    kind: IdleActivityKind::Reminded,
+                                    message: format!(
+                                        "提醒模式：{app_name} 已空闲 {idle_rounded}s，建议按保存快捷键落盘"
+                                    ),
+                                })
+                            }
+                            IdleGuardMode::Autosave => {
+                                if let Some(rule) = cfg.rules.iter().find(|r| r.id == rule_id) {
+                                    match dispatch_save_shortcut(rule) {
+                                        Ok(()) => {
+                                            if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
+                                                eng.total_saves_sent =
+                                                    eng.total_saves_sent.saturating_add(1);
+                                            }
+                                            Some(IdleActivityEvent {
+                                                timestamp: now_iso,
+                                                rule_id,
+                                                app_name: app_name.clone(),
+                                                window_title: obs.window_title.clone(),
+                                                idle_secs: idle_rounded,
+                                                kind: IdleActivityKind::SaveSent,
+                                                message: format!(
+                                                    "已向 {app_name} 发送闲时保存快捷键（空闲 {idle_rounded}s）"
+                                                ),
+                                            })
+                                        }
+                                        Err(err) => Some(IdleActivityEvent {
+                                            timestamp: now_iso,
+                                            rule_id,
+                                            app_name,
+                                            window_title: obs.window_title.clone(),
+                                            idle_secs: idle_rounded,
+                                            kind: IdleActivityKind::Error,
+                                            message: err,
+                                        }),
+                                    }
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+
+                if let Some(ev) = maybe_event {
+                    if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
+                        eng.push_event(ev.clone());
+                    }
+                    if let Some(handle) = &app {
+                        let _ = handle.emit("autosave-idle-event", &ev);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        flag.store(false, Ordering::SeqCst);
+    });
+}
+
+#[tauri::command]
+pub async fn get_idle_autosave_state(ctx: Context<'_>) -> Result<IdleRuntimeSnapshot> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || build_idle_snapshot(&ctx)).await
+}
+
+#[tauri::command]
+pub async fn save_idle_autosave_config(
+    app: AppHandle,
+    ctx: Context<'_>,
+    master_enabled: bool,
+    global_mode: IdleGuardMode,
+) -> Result<IdleRuntimeSnapshot> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let mut guard = lock(&ctx.idle_autosave_config)?;
+        let mut next = guard.clone();
+        next.master_enabled = master_enabled;
+        next.global_mode = global_mode;
+        save_idle_config(&ctx.data_dir, &next)?;
+        *guard = next;
+        drop(guard);
+        ensure_idle_autosave_worker(Arc::clone(&ctx), Some(app));
+        build_idle_snapshot(&ctx)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upsert_idle_autosave_rule(
+    ctx: Context<'_>,
+    rule: IdleRule,
+) -> Result<IdleRuntimeSnapshot> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let normalized = normalize_idle_rule(rule)?;
+        let mut guard = lock(&ctx.idle_autosave_config)?;
+        let mut next = guard.clone();
+        if let Some(existing) = next.rules.iter_mut().find(|r| r.id == normalized.id) {
+            *existing = normalized;
+        } else {
+            next.rules.push(normalized);
+        }
+        save_idle_config(&ctx.data_dir, &next)?;
+        *guard = next;
+        drop(guard);
+        build_idle_snapshot(&ctx)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_idle_autosave_rule(
+    ctx: Context<'_>,
+    rule_id: String,
+) -> Result<IdleRuntimeSnapshot> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let mut guard = lock(&ctx.idle_autosave_config)?;
+        let mut next = guard.clone();
+        let before = next.rules.len();
+        next.rules.retain(|r| r.id != rule_id);
+        if next.rules.len() == before {
+            return Err(ApiError::missing(&rule_id));
+        }
+        save_idle_config(&ctx.data_dir, &next)?;
+        *guard = next;
+        drop(guard);
+        build_idle_snapshot(&ctx)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_idle_autosave_events(ctx: Context<'_>) -> Result<IdleRuntimeSnapshot> {
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        lock(&ctx.idle_autosave_engine)?.clear_events();
+        build_idle_snapshot(&ctx)
     })
     .await
 }
@@ -3636,5 +3949,124 @@ mod ipc_tests {
         let health = invoke("get_system_health", json!({})).unwrap();
         assert!(health["gpu_architecture"].is_string());
         assert!(health["gpus"].is_array());
+    }
+
+    #[test]
+    fn invoke_idle_autosave_rules_and_config_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .unwrap();
+        let ctx = AppContext::initialize(tmp.path().into(), root.into()).unwrap();
+        let app = mock_builder()
+            .manage(Arc::new(ctx))
+            .invoke_handler(tauri::generate_handler![
+                get_idle_autosave_state,
+                upsert_idle_autosave_rule,
+                delete_idle_autosave_rule,
+                clear_idle_autosave_events
+            ])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let invoke = |cmd: &str, body: Value| {
+            get_ipc_response(
+                &window,
+                InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: mock_ipc_url(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|r| r.deserialize::<Value>().unwrap())
+        };
+
+        let initial = invoke("get_idle_autosave_state", json!({})).unwrap();
+        assert_eq!(initial["config"]["master_enabled"], false);
+        assert_eq!(initial["config"]["global_mode"], "observe");
+        assert!(initial["config"]["rules"].as_array().unwrap().len() >= 5);
+
+        let added = invoke(
+            "upsert_idle_autosave_rule",
+            json!({
+                "rule": {
+                    "id": "figma-desktop",
+                    "app_name": "Figma",
+                    "match_patterns": ["figma"],
+                    "enabled": true,
+                    "mode": "notify",
+                    "min_interval_secs": 120,
+                    "idle_threshold_secs": 4,
+                    "skip_untitled_windows": true,
+                    "skip_when_aip_active": false
+                }
+            }),
+        )
+        .unwrap();
+        assert!(added["config"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "figma-desktop"));
+
+        let after_del = invoke(
+            "delete_idle_autosave_rule",
+            json!({ "ruleId": "figma-desktop" }),
+        )
+        .unwrap();
+        assert!(!after_del["config"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "figma-desktop"));
+
+        let cleared = invoke("clear_idle_autosave_events", json!({})).unwrap();
+        assert!(cleared["events"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn invoke_install_marketplace_plugin_from_bundled_template() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .unwrap();
+        let ctx = AppContext::initialize(tmp.path().into(), root.into()).unwrap();
+        let app = mock_builder()
+            .manage(Arc::new(ctx))
+            .invoke_handler(tauri::generate_handler![install_marketplace_plugin])
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let res = get_ipc_response(
+            &window,
+            InvokeRequest {
+                cmd: "install_marketplace_plugin".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: mock_ipc_url(),
+                body: tauri::ipc::InvokeBody::Json(json!({ "pluginId": "oxipng-optimize" })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .unwrap()
+        .deserialize::<Value>()
+        .unwrap();
+        assert_eq!(res[0]["id"], "oxipng-optimize");
+        assert!(res[1]["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["manifest"]["id"] == "oxipng-optimize"));
     }
 }

@@ -377,7 +377,16 @@ export default function App() {
       }
       if (event.key.toLowerCase() === "j") {
         event.preventDefault();
-        setAssistantOpen((prev) => !prev);
+        if (event.shiftKey) {
+          void toggleAssistantFloatingWindow().catch(() => {});
+        } else {
+          setAssistantOpen((prev) => !prev);
+        }
+        return;
+      }
+      if (event.shiftKey && event.key.toLowerCase() === "h") {
+        event.preventDefault();
+        void toggleTelemetryHudWindow().catch(() => {});
         return;
       }
       if (event.key === "[") {

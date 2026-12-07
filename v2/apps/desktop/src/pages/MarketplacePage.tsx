@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Blocks,
   Clock,
+  Download,
   ExternalLink,
   FolderInput,
   FolderOpen,
@@ -12,10 +13,12 @@ import {
   ShieldCheck,
   Type,
 } from "lucide-react";
+import { useMemo, useState } from "react";
 import { AppleIconBadge, type AppleBadgeTone } from "../components/AppleIconBadge";
 import { PluginCard } from "../components/PluginCard";
 import {
   importLocalPlugin,
+  installMarketplacePlugin,
   openExternalUrl,
   pickSinglePathDialog,
   setPluginEnabled,
@@ -66,6 +69,12 @@ export function MarketplacePage({
   onOpenUserPlugins,
   onNotify,
 }: MarketplacePageProps) {
+  const [installingId, setInstallingId] = useState<string | null>(null);
+  const installedIds = useMemo(
+    () => new Set(registry.plugins.map((p) => p.manifest.id)),
+    [registry.plugins]
+  );
+
   const handleToggle = async (pluginId: string, enabled: boolean) => {
     try {
       const updated = await setPluginEnabled(pluginId, enabled);
@@ -85,6 +94,19 @@ export function MarketplacePage({
       onNotify(`已导入 ${manifest.name}`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "导入插件失败");
+    }
+  };
+
+  const handleInstallTemplate = async (pluginId: string) => {
+    setInstallingId(pluginId);
+    try {
+      const [manifest, updated] = await installMarketplacePlugin(pluginId);
+      onRegistryUpdated(updated);
+      onNotify(`已安装扩展「${manifest.name}」，现可直接在工作台或插件运行页使用`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "安装扩展失败");
+    } finally {
+      setInstallingId(null);
     }
   };
 
@@ -174,17 +196,21 @@ export function MarketplacePage({
 
         <div className="apple-group">
           {marketplace.plugins.map((item) => {
-            const st = STATUS_LABEL[item.status] ?? {
-              label: item.status,
+            const isLocalInstalled = installedIds.has(item.id);
+            const effectiveStatus = isLocalInstalled ? "installed" : item.status;
+            const st = STATUS_LABEL[effectiveStatus] ?? {
+              label: effectiveStatus,
               tone: "text-[var(--ink-muted)]",
             };
-            const visual = indexVisual(item.id, item.status === "installed");
+            const visual = indexVisual(item.id, effectiveStatus === "installed");
+            const canOneClickInstall =
+              !isLocalInstalled && Boolean(item.template_id);
             return (
               <div key={item.id} className="apple-row apple-row-interactive">
                 <div className="flex min-w-0 flex-1 items-center gap-3">
                   <AppleIconBadge
                     icon={visual.icon}
-                    tone={item.status === "planned" ? "gray" : visual.tone}
+                    tone={effectiveStatus === "planned" ? "gray" : visual.tone}
                     size="md"
                   />
                   <div className="min-w-0 flex-1">
@@ -198,9 +224,29 @@ export function MarketplacePage({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2.5">
-                  <span className={`text-[12px] font-medium ${st.tone}`}>
-                    {st.label}
-                  </span>
+                  {canOneClickInstall ? (
+                    <button
+                      type="button"
+                      disabled={installingId === item.id}
+                      onClick={() => void handleInstallTemplate(item.id)}
+                      className="apple-btn apple-btn-primary h-7 px-3 text-[11.5px]"
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={1.9} />
+                      <span>{installingId === item.id ? "安装中..." : "一键安装"}</span>
+                    </button>
+                  ) : isLocalInstalled ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenPlugin(item.id)}
+                      className="apple-btn apple-btn-secondary h-7 px-2.5 text-[11.5px]"
+                    >
+                      打开
+                    </button>
+                  ) : (
+                    <span className={`text-[12px] font-medium ${st.tone}`}>
+                      {st.label}
+                    </span>
+                  )}
                   {item.repo_url && (
                     <button
                       type="button"

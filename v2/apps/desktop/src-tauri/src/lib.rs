@@ -68,6 +68,89 @@ fn setup_minimal_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn spawn_windows_global_hotkeys(app_handle: tauri::AppHandle) {
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct WinMsg {
+        hwnd: *mut core::ffi::c_void,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterHotKey(
+            h_wnd: *mut core::ffi::c_void,
+            id: i32,
+            fs_modifiers: u32,
+            vk: u32,
+        ) -> i32;
+        fn GetMessageW(
+            lp_msg: *mut WinMsg,
+            h_wnd: *mut core::ffi::c_void,
+            w_msg_filter_min: u32,
+            w_msg_filter_max: u32,
+        ) -> i32;
+    }
+
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_NOREPEAT: u32 = 0x4000;
+    const WM_HOTKEY: u32 = 0x0312;
+    const HOTKEY_AI: i32 = 1;
+    const HOTKEY_HUD: i32 = 2;
+
+    std::thread::spawn(move || {
+        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        let ok_ai = unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_AI, mods, 0x4A) } != 0; // Ctrl+Alt+J
+        let ok_hud = unsafe { RegisterHotKey(std::ptr::null_mut(), HOTKEY_HUD, mods, 0x48) } != 0; // Ctrl+Alt+H
+        if !ok_ai && !ok_hud {
+            return;
+        }
+        let mut msg = WinMsg {
+            hwnd: std::ptr::null_mut(),
+            message: 0,
+            w_param: 0,
+            l_param: 0,
+            time: 0,
+            pt_x: 0,
+            pt_y: 0,
+        };
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if msg.message == WM_HOTKEY {
+                match msg.w_param as i32 {
+                    HOTKEY_AI => {
+                        let _ = commands::toggle_floating_window_impl(
+                            &app_handle,
+                            "assistant-float",
+                            "创作工具箱 · 智能助手",
+                            "index.html?window=assistant",
+                            388.0,
+                            560.0,
+                        );
+                    }
+                    HOTKEY_HUD => {
+                        let _ = commands::toggle_floating_window_impl(
+                            &app_handle,
+                            "telemetry-hud",
+                            "创作工具箱 · 设备监测",
+                            "index.html?window=hud",
+                            326.0,
+                            246.0,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -75,13 +158,17 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let resources = commands::resource_root(&app.path().resource_dir()?)?;
-            app.manage(Arc::new(AppContext::initialize(
+            let ctx = Arc::new(AppContext::initialize(
                 core_plugin::resolve_data_dir(),
                 resources,
-            )?));
+            )?);
+            commands::ensure_idle_autosave_worker(Arc::clone(&ctx), Some(app.handle().clone()));
+            app.manage(ctx);
             if let Err(err) = setup_minimal_tray(app) {
                 eprintln!("初始化最小托盘图标失败（不影响主窗口）：{err}");
             }
+            #[cfg(target_os = "windows")]
+            spawn_windows_global_hotkeys(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -90,6 +177,7 @@ pub fn run() {
             commands::set_plugin_enabled,
             commands::save_plugin_config,
             commands::import_local_plugin,
+            commands::install_marketplace_plugin,
             commands::run_plugin_action,
             commands::cancel_plugin_task,
             commands::list_external_tools,
@@ -119,6 +207,11 @@ pub fn run() {
             commands::get_autosave_status,
             commands::save_autosave_guard_config,
             commands::mark_autosave_reopen_verified,
+            commands::get_idle_autosave_state,
+            commands::save_idle_autosave_config,
+            commands::upsert_idle_autosave_rule,
+            commands::delete_idle_autosave_rule,
+            commands::clear_idle_autosave_events,
             commands::get_font_shelf,
             commands::add_font_folder,
             commands::remove_font_folder,

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -846,6 +846,10 @@ pub(crate) struct RawWindowsTelemetry {
     #[serde(default)]
     pub battery_status: Option<u16>,
     #[serde(default)]
+    pub net_rx_bytes: Option<u64>,
+    #[serde(default)]
+    pub net_tx_bytes: Option<u64>,
+    #[serde(default)]
     pub gpus: Vec<RawWindowsGpu>,
     #[serde(default)]
     pub top_processes: Vec<RawWindowsProcess>,
@@ -855,11 +859,83 @@ pub(crate) struct RawWindowsTelemetry {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct RawWindowsProcess {
     #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub cpu_percent: f32,
     #[serde(default)]
+    pub cpu_ms: Option<f64>,
+    #[serde(default)]
     pub memory_mb: u32,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct WindowsTelemetryDeltaTracker {
+    prev_net: Option<(f64, u64, u64)>,
+    prev_procs: Option<(f64, HashMap<u32, f64>)>,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl WindowsTelemetryDeltaTracker {
+    pub fn sample_network_rates(
+        &mut self,
+        now_secs: f64,
+        rx_total: Option<u64>,
+        tx_total: Option<u64>,
+    ) -> (Option<u64>, Option<u64>) {
+        let (Some(rx), Some(tx)) = (rx_total, tx_total) else {
+            return (None, None);
+        };
+        let rates = if let Some((prev_t, prev_rx, prev_tx)) = self.prev_net {
+            let dt = now_secs - prev_t;
+            if dt >= 0.4 {
+                let rx_rate = (rx.saturating_sub(prev_rx) as f64 / dt).round() as u64;
+                let tx_rate = (tx.saturating_sub(prev_tx) as f64 / dt).round() as u64;
+                (Some(rx_rate), Some(tx_rate))
+            } else {
+                (Some(0), Some(0))
+            }
+        } else {
+            (Some(0), Some(0))
+        };
+        self.prev_net = Some((now_secs, rx, tx));
+        rates
+    }
+
+    pub fn sample_process_cpu_percents(
+        &mut self,
+        now_secs: f64,
+        cpu_cores: u32,
+        procs: &[RawWindowsProcess],
+    ) -> HashMap<u32, f32> {
+        let mut current: HashMap<u32, f64> = HashMap::new();
+        for p in procs {
+            if let (Some(pid), Some(ms)) = (p.pid, p.cpu_ms) {
+                if ms >= 0.0 {
+                    current.insert(pid, ms);
+                }
+            }
+        }
+        let mut percents: HashMap<u32, f32> = HashMap::new();
+        if let Some((prev_t, prev_map)) = &self.prev_procs {
+            let dt_ms = (now_secs - *prev_t) * 1000.0;
+            if dt_ms >= 200.0 {
+                let denom = dt_ms * (cpu_cores.max(1) as f64);
+                for (pid, &cur_ms) in &current {
+                    if let Some(&prev_ms) = prev_map.get(pid) {
+                        if cur_ms >= prev_ms {
+                            let pct = (((cur_ms - prev_ms) / denom) * 100.0).clamp(0.0, 100.0);
+                            percents.insert(*pid, ((pct * 10.0).round() / 10.0) as f32);
+                        }
+                    }
+                }
+            }
+        }
+        self.prev_procs = Some((now_secs, current));
+        percents
+    }
 }
 
 pub fn infer_gpu_vendor(name: &str, raw_vendor: Option<&str>) -> String {
@@ -1326,6 +1402,54 @@ fn probe_nvidia_smi_windows() -> Vec<GpuTelemetryEntry> {
     parse_nvidia_smi_csv(&text)
 }
 
+#[cfg(target_os = "windows")]
+fn probe_windows_non_nvidia_gpu_usage() -> Option<u8> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const PS_GPU_ENGINE: &str = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+$engines = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property Name,UtilizationPercentage |
+  Where-Object { $_.Name -like '*engtype_3D*' -or $_.Name -like '*engtype_Compute*' -or $_.Name -like '*engtype_VideoDecode*' }
+if (-not $engines) { exit 0 }
+$byType = @{}
+foreach ($e in $engines) {
+  if ($e.Name -match 'engtype_([A-Za-z0-9]+)') {
+    $k = $Matches[1]
+    $byType[$k] = [double]($byType[$k]) + [double]$e.UtilizationPercentage
+  }
+}
+if ($byType.Count -gt 0) {
+  $max = ($byType.Values | Measure-Object -Maximum).Maximum
+  [int][math]::Min(100, [math]::Round($max))
+}
+"#;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", PS_GPU_ENGINE])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .map(|v| v.min(100))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_delta_tracker() -> &'static Mutex<WindowsTelemetryDeltaTracker> {
+    static TRACKER: OnceLock<Mutex<WindowsTelemetryDeltaTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(WindowsTelemetryDeltaTracker::default()))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_monotonic_secs() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
 #[cfg(test)]
 pub(crate) fn parse_windows_telemetry_json(
     raw_json: &str,
@@ -1334,9 +1458,12 @@ pub(crate) fn parse_windows_telemetry_json(
     running_creative_apps: Vec<DetectedCreativeApp>,
     process_probe_limited: bool,
 ) -> Option<SystemHealthSnapshot> {
-    parse_windows_telemetry_json_with_nvidia(
+    parse_windows_telemetry_json_with_gpu_probes(
         raw_json,
         Vec::new(),
+        None,
+        None,
+        0.0,
         collected_at,
         cpu_cores,
         running_creative_apps,
@@ -1344,7 +1471,7 @@ pub(crate) fn parse_windows_telemetry_json(
     )
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn parse_windows_telemetry_json_with_nvidia(
     raw_json: &str,
     nvidia_gpus: Vec<GpuTelemetryEntry>,
@@ -1353,8 +1480,45 @@ pub(crate) fn parse_windows_telemetry_json_with_nvidia(
     running_creative_apps: Vec<DetectedCreativeApp>,
     process_probe_limited: bool,
 ) -> Option<SystemHealthSnapshot> {
+    parse_windows_telemetry_json_with_gpu_probes(
+        raw_json,
+        nvidia_gpus,
+        None,
+        None,
+        0.0,
+        collected_at,
+        cpu_cores,
+        running_creative_apps,
+        process_probe_limited,
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
+    raw_json: &str,
+    nvidia_gpus: Vec<GpuTelemetryEntry>,
+    fallback_gpu_usage_percent: Option<u8>,
+    tracker: Option<&mut WindowsTelemetryDeltaTracker>,
+    now_secs: f64,
+    collected_at: String,
+    cpu_cores: u32,
+    running_creative_apps: Vec<DetectedCreativeApp>,
+    process_probe_limited: bool,
+) -> Option<SystemHealthSnapshot> {
     let parsed: RawWindowsTelemetry = serde_json::from_str(raw_json.trim()).ok()?;
-    let (gpu_architecture, gpus, primary_gpu) = merge_windows_gpus(parsed.gpus, nvidia_gpus);
+    let (gpu_architecture, mut gpus, mut primary_gpu) =
+        merge_windows_gpus(parsed.gpus, nvidia_gpus);
+    if let Some(usage) = fallback_gpu_usage_percent {
+        if let Some(primary) = primary_gpu.as_mut() {
+            if primary.usage_percent.is_none() {
+                primary.usage_percent = Some(usage.min(100));
+                if let Some(entry) = gpus.iter_mut().find(|g| g.name == primary.name) {
+                    entry.usage_percent = Some(usage.min(100));
+                }
+            }
+        }
+    }
     let memory_total_bytes = parsed.mem_total_kb.map(|kb| kb.saturating_mul(1024));
     let memory_available_bytes = parsed.mem_free_kb.map(|kb| kb.saturating_mul(1024));
     let memory_used_bytes = match (memory_total_bytes, memory_available_bytes) {
@@ -1403,23 +1567,41 @@ pub(crate) fn parse_windows_telemetry_json_with_nvidia(
         (Some(_), _) => (PowerSource::Unknown, ChargingState::Unknown),
     };
 
-    let top_processes = parsed
+    let ((net_rx_bytes_per_sec, net_tx_bytes_per_sec), proc_cpu_map) = match tracker {
+        Some(delta) => (
+            delta.sample_network_rates(now_secs, parsed.net_rx_bytes, parsed.net_tx_bytes),
+            delta.sample_process_cpu_percents(now_secs, cpu_cores, &parsed.top_processes),
+        ),
+        None => ((None, None), HashMap::new()),
+    };
+
+    let mut top_processes: Vec<ProcessUsageEntry> = parsed
         .top_processes
         .into_iter()
-        .take(5)
         .map(|p| {
             let lower = p.name.to_ascii_lowercase();
             let is_creative = CREATIVE_SIGNATURES
                 .iter()
                 .any(|sig| sig.patterns.iter().any(|pat| lower.contains(pat)));
+            let computed_cpu = p
+                .pid
+                .and_then(|pid| proc_cpu_map.get(&pid).copied())
+                .unwrap_or(p.cpu_percent);
             ProcessUsageEntry {
                 name: p.name,
-                cpu_percent: p.cpu_percent,
+                cpu_percent: computed_cpu,
                 memory_mb: p.memory_mb,
                 is_creative,
             }
         })
         .collect();
+    top_processes.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.memory_mb.cmp(&a.memory_mb))
+    });
+    top_processes.truncate(5);
 
     Some(SystemHealthSnapshot {
         platform: "windows".to_string(),
@@ -1464,8 +1646,8 @@ pub(crate) fn parse_windows_telemetry_json_with_nvidia(
         battery_temp_celsius: None,
         adapter_watts: None,
         thermal_state: "normal".to_string(),
-        net_rx_bytes_per_sec: None,
-        net_tx_bytes_per_sec: None,
+        net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec,
         top_processes,
         running_creative_apps,
         process_probe_limited,
@@ -1537,8 +1719,23 @@ if ($gpus.Count -eq 0) {
     }
   })
 }
-$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object {
-  @{ name = $_.ProcessName; cpu_percent = 0; memory_mb = [int]([math]::Round($_.WorkingSet64 / 1MB)) }
+$netRx = [uint64]0
+$netTx = [uint64]0
+try {
+  foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+    if ($nic.OperationalStatus -eq 'Up' -and $nic.NetworkInterfaceType -ne 'Loopback' -and $nic.NetworkInterfaceType -ne 'Tunnel') {
+      $stats = $nic.GetIPv4Statistics()
+      if ($stats) {
+        $netRx += [uint64]$stats.BytesReceived
+        $netTx += [uint64]$stats.BytesSent
+      }
+    }
+  }
+} catch {}
+$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 | ForEach-Object {
+  $cpuMs = $null
+  try { $cpuMs = [double]$_.TotalProcessorTime.TotalMilliseconds } catch { $cpuMs = $null }
+  @{ pid = [uint32]$_.Id; name = $_.ProcessName; cpu_percent = 0; cpu_ms = $cpuMs; memory_mb = [int]([math]::Round($_.WorkingSet64 / 1MB)) }
 })
 $out = @{
   cpu_name = $cpuName
@@ -1555,31 +1752,46 @@ $out = @{
   } else { $null }
   battery_status = if ($hasBattery -and $power.PowerLineStatus -eq 'Online') { 2 }
     elseif ($hasBattery -and $power.PowerLineStatus -eq 'Offline') { 1 } else { $null }
+  net_rx_bytes = $netRx
+  net_tx_bytes = $netTx
   gpus = $gpus
   top_processes = $procs
 }
 $out | ConvertTo-Json -Compress -Depth 4
 "#;
     // Probe nvidia-smi in parallel with CIM/Registry so discrete NVIDIA GPU load,
-    // 64-bit VRAM and temperature add zero extra wall-clock latency.
-    let (ps_out, nvidia_gpus) = std::thread::scope(|s| {
-        let nv_handle = s.spawn(probe_nvidia_smi_windows);
+    // 64-bit VRAM and temperature add zero extra wall-clock latency. Only when
+    // nvidia-smi returns no GPUs (AMD/Intel systems) do we probe Windows GPU Engine counters.
+    let (ps_out, (nvidia_gpus, fallback_gpu_usage)) = std::thread::scope(|s| {
+        let gpu_handle = s.spawn(|| {
+            let nv = probe_nvidia_smi_windows();
+            if !nv.is_empty() {
+                (nv, None)
+            } else {
+                (Vec::new(), probe_windows_non_nvidia_gpu_usage())
+            }
+        });
         let ps = Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", PS_TELEMETRY])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .ok();
-        let nv = nv_handle.join().unwrap_or_default();
-        (ps, nv)
+        let gpu = gpu_handle.join().unwrap_or((Vec::new(), None));
+        (ps, gpu)
     });
     let out = ps_out?;
     if !out.status.success() {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_windows_telemetry_json_with_nvidia(
+    let now_secs = windows_monotonic_secs();
+    let mut guard = windows_delta_tracker().lock().ok();
+    parse_windows_telemetry_json_with_gpu_probes(
         &text,
         nvidia_gpus,
+        fallback_gpu_usage,
+        guard.as_deref_mut(),
+        now_secs,
         collected_at,
         cpu_cores,
         running_creative_apps,
@@ -2076,5 +2288,81 @@ Graphics/Displays:
         assert_eq!(p.kind, GpuKind::Unified);
         assert_eq!(p.core_count, Some(20));
         assert_eq!(p.vram_total_bytes, None);
+    }
+
+    #[test]
+    fn computes_windows_network_rates_process_cpu_deltas_and_amd_gpu_fallback() {
+        let mut tracker = WindowsTelemetryDeltaTracker::default();
+        let sample1 = r#"{
+            "cpu_name": "AMD Ryzen 9 9950X3D",
+            "cpu_percent": 15.0,
+            "net_rx_bytes": 1000000,
+            "net_tx_bytes": 500000,
+            "gpus": [
+                {
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vendor": "Advanced Micro Devices, Inc.",
+                    "vram_bytes": 25769803776
+                }
+            ],
+            "top_processes": [
+                {"pid": 101, "name": "Photoshop", "cpu_ms": 10000.0, "memory_mb": 2048},
+                {"pid": 202, "name": "Illustrator", "cpu_ms": 5000.0, "memory_mb": 1024}
+            ]
+        }"#;
+        let first = parse_windows_telemetry_json_with_gpu_probes(
+            sample1,
+            Vec::new(),
+            Some(47),
+            Some(&mut tracker),
+            10.0,
+            "2026-12-07T00:00:00Z".into(),
+            16,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(first.net_rx_bytes_per_sec, Some(0));
+        assert_eq!(first.net_tx_bytes_per_sec, Some(0));
+        assert_eq!(first.primary_gpu.as_ref().unwrap().usage_percent, Some(47));
+
+        // 2 seconds later: +204800 B rx (102400 B/s), +51200 B tx (25600 B/s),
+        // Illustrator used +6400 ms CPU across 16 cores in 2000 ms => 6400 / 32000 = 20.0%
+        let sample2 = r#"{
+            "cpu_name": "AMD Ryzen 9 9950X3D",
+            "cpu_percent": 28.0,
+            "net_rx_bytes": 1204800,
+            "net_tx_bytes": 551200,
+            "gpus": [
+                {
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vendor": "Advanced Micro Devices, Inc.",
+                    "vram_bytes": 25769803776
+                }
+            ],
+            "top_processes": [
+                {"pid": 101, "name": "Photoshop", "cpu_ms": 11600.0, "memory_mb": 2048},
+                {"pid": 202, "name": "Illustrator", "cpu_ms": 11400.0, "memory_mb": 1024}
+            ]
+        }"#;
+        let second = parse_windows_telemetry_json_with_gpu_probes(
+            sample2,
+            Vec::new(),
+            Some(53),
+            Some(&mut tracker),
+            12.0,
+            "2026-12-07T00:00:02Z".into(),
+            16,
+            vec![],
+            false,
+        )
+        .unwrap();
+        assert_eq!(second.net_rx_bytes_per_sec, Some(102400));
+        assert_eq!(second.net_tx_bytes_per_sec, Some(25600));
+        assert_eq!(second.primary_gpu.as_ref().unwrap().usage_percent, Some(53));
+        assert_eq!(second.top_processes[0].name, "Illustrator");
+        assert!((second.top_processes[0].cpu_percent - 20.0).abs() < 0.05);
+        assert_eq!(second.top_processes[1].name, "Photoshop");
+        assert!((second.top_processes[1].cpu_percent - 5.0).abs() < 0.05);
     }
 }

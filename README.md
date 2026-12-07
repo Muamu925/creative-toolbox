@@ -53,19 +53,19 @@
     <td width="50%" valign="top">
       <h3>1. 创作工作台 &amp; 设备健康</h3>
       <ul>
-        <li><strong>实时硬件监测</strong>：Apple Silicon 芯片/内存压力/电池健康与 Windows 原生硬件遥测，支持一键弹出独立桌面悬浮监测条 HUD。</li>
+        <li><strong>实时硬件监测（独立 CPU / GPU）</strong>：Apple Silicon 统一内存与 Windows 独立 CPU / 独立显卡（64 位显存、双显卡独显锁定、温度、实时网速与进程负载）分离采集，支持桌面悬浮监测 HUD。</li>
         <li><strong>专注时长与护眼提醒</strong>：按设计 / 音视频 / AI 分类统计每日创作时长，连续高强度专注时温和提醒休息。</li>
         <li><strong>安全储存清理</strong>：白名单扫描 Adobe / Figma / 剪映 / 开发缓存与大文件，支持 Dry-Run 预演，清理仅移入系统废纸篓或回收站，随时可还原。</li>
-        <li><strong>系统维护工具</strong>：渲染导出防休眠守护、本机 TCP 监听端口一键释放、应用残留审计、Homebrew / Winget 过期包只读检测。</li>
+        <li><strong>系统维护与快捷启动</strong>：渲染导出防休眠守护、一键创建/管理桌面快捷方式、本机 TCP 监听端口一键释放、应用残留审计、Homebrew / Winget 过期包只读检测。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
       <h3>2. 设计与印前辅助</h3>
       <ul>
-        <li><strong>Illustrator 自动保存守护</strong>：三级落盘证据核验（L0–L3）与 15 秒热同步守护策略，确保每次自动保存真实可查。</li>
+        <li><strong>闲时无感自动保存守护（Ai / Ps / 通用软件）</strong>：双端原生键鼠空闲检测，绘图拖拽时静默避让、停笔自动落盘（自动跳过弹窗与未命名草稿），搭配三级落盘证据核验（L0–L3）。</li>
         <li><strong>字体架与会话临时激活</strong>：扫描本地未安装字体目录、分组管理与商用授权标注，按需临时激活不污染系统字体库。</li>
         <li><strong>转曲文字离线还原</strong>：配套 macOS Illustrator 2026 原生插件（<code>CTTextRecovery.aip</code>），矢量直栅格 + 离线 Vision 识字 + CoreText 字形比对，自动保留隐藏备份层与填色。</li>
-        <li><strong>设计师效率百宝箱</strong>：剪贴板历史（含 URL 追踪参数净化与印前片段）、素材暂存架、系统取色（<code>HEX / RGB / HSL / CMYK</code>）与离线 OCR 识字。</li>
+        <li><strong>设计师效率百宝箱</strong>：剪贴板历史（URL 净化与印前片段）、素材暂存架、macOS/Windows 高 DPI 屏幕吸管取色（<code>HEX / RGB / HSL / CMYK</code>）与一步框选离线 OCR 识字。</li>
       </ul>
     </td>
   </tr>
@@ -73,14 +73,14 @@
     <td width="50%" valign="top">
       <h3>3. AI 效率 &amp; 环境启动</h3>
       <ul>
-        <li><strong>双形态全局 AI 助手</strong>：支持应用内液态玻璃抽屉（<code>⌘J</code> / <code>Ctrl+J</code>）与独立置顶桌面迷你悬浮窗；自带本地文档检索，兼容 DeepSeek / OpenAI 等 BYOK 流式思考模型。</li>
+        <li><strong>双形态全局 AI 助手</strong>：支持应用内液态玻璃抽屉（<code>⌘J</code> / <code>Ctrl+J</code>）与独立置顶桌面迷你悬浮窗（Windows 支持全局 <code>Ctrl+Alt+J</code> 随时呼出）；自带本地文档检索，兼容 DeepSeek / OpenAI 等 BYOK 流式思考模型。</li>
         <li><strong>单进程时区隔离启动</strong>：按应用档案独立注入 IANA 时区、代理与隔离数据目录，不改动系统全局时钟，并支持 Hook SHA-256 指纹审批。</li>
       </ul>
     </td>
     <td width="50%" valign="top">
       <h3>4. 插件运行器 &amp; 自动在线更新</h3>
       <ul>
-        <li><strong>开箱即用内置插件</strong>：零依赖批量图片转换（WebP / JPG / PNG 与等比缩放）、VTracer 离线位图转矢量 SVG、批量图像体检。</li>
+        <li><strong>内置插件 + 扩展市场一键安装</strong>：内置批量转 WebP / VTracer 矢量化 / 图像体检，扩展市场支持一键安装 OxiPNG 无损压缩、FFmpeg 高清 GIF 等官方扩展。</li>
         <li><strong>精选外置开源神器聚合</strong>：自动探测本机已安装开源设计/剪辑/超分工具，一键直达官方 Releases 与本地启动。</li>
         <li><strong>双平台多源在线更新</strong>：自动识别 macOS / Windows 架构，支持 GitHub Releases 优先与国内备用静态源自动回退，强制 SHA-256 校验与失败自动回滚。</li>
       </ul>
@@ -110,7 +110,7 @@ flowchart LR
 | 平台 | 当前状态 | 获取方式 |
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon)** | v2.0.0 已发布 | 下载 [CreativeToolbox-v2_2.0.0_macOS-arm64.dmg](https://github.com/Muamu925/creative-toolbox/releases/tag/v2.0.0) 拖入「应用程序」 |
-| **Windows (x64)** | 全栈源码与 CI 已就绪，安装包即将上线 | 参见 [Windows 端构建与验证指引](v2/docs/WINDOWS_HANDOFF.md) 从源码一键编译 |
+| **Windows (x64)** | v2.0.0 已发布 | 下载 [creative-toolbox-v2_2.0.0_windows-x86_64-setup.exe](https://github.com/Muamu925/creative-toolbox/releases/tag/v2.0.0) 双击向导安装（默认创建桌面快捷方式） |
 
 > 客户端内置在线更新器，安装后可在 **扩展与引擎 → 软件更新** 中一键检查并平滑升级至最新正式版或测试版。
 

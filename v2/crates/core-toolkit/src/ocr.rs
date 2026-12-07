@@ -251,22 +251,63 @@ pub fn capture_screen_and_ocr() -> Result<Option<VisionScanResult>, ToolkitError
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let capture = tempfile::Builder::new().prefix("ct-ocr-").tempdir()?;
         let tmp_png = capture.path().join("clipboard.png");
-        let save_clip_script = r#"
+        let snip_and_wait_script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
-$img = [System.Windows.Forms.Clipboard]::GetImage()
-if ($null -eq $img) { exit 2 }
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class CtWinClip {
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+}
+"@
+
+$beforeSeq = [CtWinClip]::GetClipboardSequenceNumber()
+$launched = $false
+try {
+  Start-Process 'ms-screenclip:'
+  $launched = $true
+} catch {
+  $launched = $false
+}
+
+$img = $null
+if ($launched) {
+  $deadline = [DateTime]::UtcNow.AddSeconds(25)
+  while ([DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 150
+    if ([CtWinClip]::GetClipboardSequenceNumber() -ne $beforeSeq) {
+      Start-Sleep -Milliseconds 120
+      $candidate = [System.Windows.Forms.Clipboard]::GetImage()
+      if ($null -ne $candidate) {
+        $img = $candidate
+        break
+      }
+    }
+  }
+}
+
+if ($null -eq $img) {
+  $existing = [System.Windows.Forms.Clipboard]::GetImage()
+  if (-not $launched -and $null -ne $existing) {
+    $img = $existing
+  } else {
+    exit 3
+  }
+}
+
 $img.Save($env:CT_OCR_OUT, [System.Drawing.Imaging.ImageFormat]::Png)
+$img.Dispose()
 "#;
         let status = Command::new("powershell")
-            .args(["-STA", "-NoProfile", "-Command", save_clip_script])
+            .args(["-STA", "-NoProfile", "-Command", snip_and_wait_script])
             .env("CT_OCR_OUT", &tmp_png)
             .creation_flags(CREATE_NO_WINDOW)
             .status()?;
-        if status.code() == Some(2) || !tmp_png.is_file() {
-            return Err(ToolkitError::InvalidInput(
-                "Windows 请先按 Win+Shift+S 截屏复制到剪贴板，再点击「识别」或直接选择本地图片"
-                    .to_string(),
-            ));
+        if status.code() == Some(3) || !tmp_png.is_file() {
+            // User pressed Esc / cancelled Windows snip overlay without capturing a region.
+            return Ok(None);
         }
         let mut result = recognize_image_with_vision(&tmp_png)?;
         result.source_image = None;

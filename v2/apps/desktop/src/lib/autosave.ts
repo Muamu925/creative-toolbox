@@ -1,5 +1,64 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./tauri";
+
+export type IdleGuardMode = "observe" | "notify" | "autosave";
+
+export type IdleActivityKind =
+  | "observed"
+  | "reminded"
+  | "save_sent"
+  | "skipped_busy"
+  | "skipped_modal"
+  | "skipped_untitled"
+  | "skipped_aip"
+  | "permission_required"
+  | "error";
+
+export interface IdleRule {
+  id: string;
+  app_name: string;
+  match_patterns: string[];
+  enabled: boolean;
+  mode: IdleGuardMode;
+  min_interval_secs: number;
+  idle_threshold_secs: number;
+  skip_untitled_windows: boolean;
+  skip_when_aip_active: boolean;
+}
+
+export interface IdleAutosaveConfig {
+  schema_version: number;
+  master_enabled: boolean;
+  global_mode: IdleGuardMode;
+  rules: IdleRule[];
+}
+
+export interface IdleActivityEvent {
+  timestamp: string;
+  rule_id: string;
+  app_name: string;
+  window_title: string;
+  idle_secs: number;
+  kind: IdleActivityKind;
+  message: string;
+}
+
+export interface IdleRuntimeSnapshot {
+  config: IdleAutosaveConfig;
+  platform: string;
+  accessibility_trusted: boolean;
+  worker_running: boolean;
+  current_foreground_app?: string | null;
+  current_window_title?: string | null;
+  current_idle_secs: number;
+  matched_rule_id?: string | null;
+  next_eligible_in_secs?: number | null;
+  aip_coordinator_active: boolean;
+  total_saves_sent: number;
+  total_reminders: number;
+  events: IdleActivityEvent[];
+}
 
 export type WriteStatus = "seen" | "requested" | "updated" | "unconfirmed";
 
@@ -136,5 +195,57 @@ export async function markAutosaveReopenVerified(
     docPath,
     observedMtime,
     verified,
+  });
+}
+
+export async function getIdleAutosaveState(): Promise<IdleRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<IdleRuntimeSnapshot>("get_idle_autosave_state");
+}
+
+export async function saveIdleAutosaveConfig(
+  masterEnabled: boolean,
+  globalMode: IdleGuardMode
+): Promise<IdleRuntimeSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("闲时自动保存仅在桌面客户端中可用");
+  }
+  return invoke<IdleRuntimeSnapshot>("save_idle_autosave_config", {
+    masterEnabled,
+    globalMode,
+  });
+}
+
+export async function upsertIdleAutosaveRule(
+  rule: IdleRule
+): Promise<IdleRuntimeSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("闲时自动保存仅在桌面客户端中可用");
+  }
+  return invoke<IdleRuntimeSnapshot>("upsert_idle_autosave_rule", { rule });
+}
+
+export async function deleteIdleAutosaveRule(
+  ruleId: string
+): Promise<IdleRuntimeSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("闲时自动保存仅在桌面客户端中可用");
+  }
+  return invoke<IdleRuntimeSnapshot>("delete_idle_autosave_rule", { ruleId });
+}
+
+export async function clearIdleAutosaveEvents(): Promise<IdleRuntimeSnapshot> {
+  if (!isTauriRuntime()) {
+    throw new Error("闲时自动保存仅在桌面客户端中可用");
+  }
+  return invoke<IdleRuntimeSnapshot>("clear_idle_autosave_events");
+}
+
+export async function listenIdleAutosaveEvents(
+  handler: (event: IdleActivityEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<IdleActivityEvent>("autosave-idle-event", (e) => {
+    handler(e.payload);
   });
 }

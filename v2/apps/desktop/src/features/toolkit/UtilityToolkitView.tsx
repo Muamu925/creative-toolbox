@@ -657,12 +657,12 @@ export function UtilityToolkitView({
                 <div>
                   <p className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                     {isWindows
-                      ? "Windows 系统颜色面板与印刷 CMYK 换算"
+                      ? "Windows 高 DPI 屏幕吸管与印刷 CMYK 换算"
                       : "macOS 原生屏幕取色与印刷 CMYK 换算"}
                   </p>
                   <p className="text-[11.5px] text-[var(--ink-muted)]">
                     {isWindows
-                      ? "调起 Windows 系统调色板，自动生成 HEX / RGB / HSL / 印刷 CMYK 色值并收藏"
+                      ? "全屏像素级吸管实时预览 HEX/RGB（左键采样、右键/Esc 取消），自动换算印刷 CMYK"
                       : "调起系统颜色面板吸管，自动生成 HEX / RGB / HSL / 印刷 CMYK 色值并收藏"}
                   </p>
                 </div>
@@ -787,12 +787,12 @@ export function UtilityToolkitView({
               <div>
                 <p className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                   {isWindows
-                    ? "离线 Windows OCR 截图识字"
+                    ? "离线 Windows 一步框选截屏识字"
                     : "离线 Vision 截屏识字与二维码解析"}
                 </p>
                 <p className="text-[11.5px] text-[var(--ink-muted)]">
                   {isWindows
-                    ? "纯本机 WinRT OcrEngine（支持剪贴板截图与本地图片），无需联网上传"
+                    ? "自动唤起系统框选截屏并交由本机 WinRT OcrEngine 离线识别，无需联网上传"
                     : "纯本机 Apple Vision 引擎（简繁中文 + 英文 + QR/条码），无需联网上传图片"}
                 </p>
               </div>
@@ -815,11 +815,7 @@ export function UtilityToolkitView({
               >
                 <Camera className="h-3.5 w-3.5" />
                 <span>
-                  {ocrBusy
-                    ? "识别中..."
-                    : isWindows
-                      ? "识别剪贴板截图"
-                      : "框选截屏识别"}
+                  {ocrBusy ? "等待框选识别..." : "框选截屏识别"}
                 </span>
               </button>
             </div>

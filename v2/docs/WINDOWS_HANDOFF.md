@@ -60,15 +60,21 @@ pnpm dev
 
 ### P0｜核心系统调用实机验证与调优
 1. **硬件监测与独立 CPU / GPU 分离采集**（`v2/crates/core-system/src/telemetry.rs`）：
-   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`）查询 CIM/WMI + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 `Win32_VideoController.AdapterRAM` 32 位 4 GB 截断上限），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（零额外串行延迟）。
+   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`）查询 550 ms 高速链路 + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 `Win32_VideoController.AdapterRAM` 32 位 4 GB 截断上限）+ 网卡收发字节差分（实时 ↑/↓ 网速）+ 进程 `TotalProcessorTime` 差分（真实 Top 5 进程 CPU%），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（无 NVIDIA 时自动回退 Windows GPU Engine 计数器）。
    - 已实现双显卡拓扑识别：在 `9950X3D 核显 + RTX 5090 独显` 环境下自动标记 `gpu_architecture = "hybrid"`、过滤虚拟显示器驱动（Microsoft Basic / Parsec / Oray 等），并将独立显卡锁定为 `primary_gpu`，在工作台与悬浮 HUD 中与 CPU / 系统内存独立展示。
-   - 实机验收点：确认 9950X3D + RTX 5090 实机返回 `hybrid`、RTX 5090 完整 32 GB 显存（不截断为 4 GB）、实时 GPU 负载与温度，且总体采集耗时仍保持在 600ms 左右。
-2. **桌面快捷方式一键创建与 NSIS 中文安装向导**（`v2/crates/core-system/src/shortcut.rs`、`tauri.conf.json`）：
+   - 实机验收点：确认 9950X3D + RTX 5090 实机返回 `hybrid`、RTX 5090 完整 32 GB 显存、实时 GPU 负载与温度、非零网速与进程 CPU%，且总体采集耗时仍保持在 600ms 左右。
+2. **原生 Rust 闲时自动保存守护引擎**（`v2/crates/core-autosave/src/idle_engine.rs`、`AutosaveGuardView.tsx`）：
+   - 已实现：v2 现已内置跨平台原生闲时自动保存守护（Windows 端零依赖直接调用 `user32` / `kernel32` FFI：`GetLastInputInfo`、`GetForegroundWindow`、`GetAsyncKeyState` 防抢笔检测与 `SendInput` 发送 `Ctrl+S`），默认关闭并以「仅观察」为安全模式，支持 Photoshop / Illustrator / Premiere / AE / InDesign / Blender / C4D 及自定义软件规则，自动跳过另存为弹窗与未命名草稿。
+   - 实机验收点：开启闲时守护（先「仅观察」→「仅提醒」→「自动保存」），在真实 Photoshop / Illustrator 或记事本测试窗口验证拖拽鼠标时不触发、停笔 3 秒触发一次、持续挂机不重复触发，以及「添加/删除自定义规则」。
+3. **桌面快捷方式一键创建与 NSIS 中文安装向导**（`v2/crates/core-system/src/shortcut.rs`、`tauri.conf.json`）：
    - 已实现：新增 `get_desktop_shortcut_status` / `create_desktop_shortcut` / `remove_desktop_shortcut` 三个 Tauri 命令，并在工作台顶部与「系统维护 → 桌面快捷方式」提供一键「添加到桌面 / 重新生成 / 移除」入口。
    - Windows 端使用 `[Environment]::GetFolderPath('Desktop')` 自动兼容 OneDrive 重定向桌面路径，通过环境变量传参给 `WScript.Shell` 生成 `创作工具箱 v2.lnk`（无命令注入、中文路径安全）。
    - `tauri.conf.json` 已补充 `bundle.windows.nsis`（`installMode: "currentUser"`, `languages: ["SimpChinese", "English"]`）。
    - 实机验收点：验证工作台「添加到桌面」一键生成 `.lnk`、双击正常拉起、点击「移除」正常清理，以及 OneDrive 桌面路径兼容性。
-3. **安全储存清理与回收站往返**（`v2/crates/core-cleaner/src/lib.rs`）：
+4. **Windows 高 DPI 屏幕吸管、一步截屏 OCR 与全局热键**（`core-toolkit/src/color.rs`、`ocr.rs`、`src-tauri/src/lib.rs`）：
+   - 已升级：Windows 取色改为高 DPI 全屏像素吸管悬浮层（实时预览 HEX/RGB，左键采样、右键/Esc 取消，失败自动回退系统调色板）；Windows OCR 支持自动唤起 `ms-screenclip:` 并监听剪贴板序列号实现一步框选识别；后台通过 Win32 `RegisterHotKey` 注册全局热键 `Ctrl+Alt+J`（悬浮 AI 助手）与 `Ctrl+Alt+H`（设备监测 HUD）。
+   - 实机验收点：在 150%/200% 缩放屏下实测屏幕吸管像素精准对齐、`ms-screenclip:` 一步框选中文 OCR、全屏软件下 `Ctrl+Alt+J/H` 呼出悬浮窗，以及扩展市场一键安装 `OxiPNG` / `FFmpeg GIF` 官方模板插件。
+5. **安全储存清理与回收站往返**（`v2/crates/core-cleaner/src/lib.rs`）：
    - 实测 `WINDOWS_CLEANER_RULES`（Adobe Media Cache / App Caches / Figma / 剪映 / `AppData\Local\Temp` / npm & pnpm cache）扫描准确率。
    - 用临时测试文件验证 `Microsoft.VisualBasic.FileIO.FileSystem` 移入 Windows 回收站及「回收站还原」完整闭环，确保中文路径、空格路径与长路径正常且不闪烁终端黑窗。
 3. **离线 WinRT OCR 与剪贴板截图识字**（`v2/crates/core-toolkit/src/ocr.rs`）：

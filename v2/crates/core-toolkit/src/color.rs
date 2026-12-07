@@ -137,7 +137,21 @@ pub fn parse_hex_color(raw: &str) -> Result<(u8, u8, u8), ToolkitError> {
     ))
 }
 
-/// Launches native OS Color Picker (macOS Color Panel eyedropper / Windows Forms ColorDialog).
+/// Parses a comma-separated `"R,G,B"` string returned by platform color pickers.
+pub fn parse_rgb_triplet(raw: &str) -> Option<(u8, u8, u8)> {
+    let nums: Vec<u8> = raw
+        .trim()
+        .split(',')
+        .filter_map(|p| p.trim().parse::<u8>().ok())
+        .collect();
+    if nums.len() >= 3 {
+        Some((nums[0], nums[1], nums[2]))
+    } else {
+        None
+    }
+}
+
+/// Launches native OS Screen Color Picker (macOS Color Panel eyedropper / Windows DPI-aware screen pixel eyedropper).
 pub fn pick_screen_color_macos() -> Result<Option<ColorSwatch>, ToolkitError> {
     #[cfg(target_os = "macos")]
     {
@@ -167,14 +181,116 @@ pub fn pick_screen_color_macos() -> Result<Option<ColorSwatch>, ToolkitError> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = r#"
+        let script = r##"
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
-$dlg = New-Object System.Windows.Forms.ColorDialog
-$dlg.FullOpen = $true
-if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output ("{0},{1},{2}" -f $dlg.Color.R, $dlg.Color.G, $dlg.Color.B)
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public static class CtDpi {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
 }
-"#;
+
+public class CtEyedropperForm : Form {
+    private readonly Bitmap _screen;
+    private Point _cursor;
+    public Color? PickedColor { get; private set; }
+
+    public CtEyedropperForm(Bitmap screen, Rectangle bounds) {
+        _screen = screen;
+        this.FormBorderStyle = FormBorderStyle.None;
+        this.StartPosition = FormStartPosition.Manual;
+        this.Bounds = bounds;
+        this.TopMost = true;
+        this.ShowInTaskbar = false;
+        this.DoubleBuffered = true;
+        this.Cursor = Cursors.Cross;
+        this.KeyPreview = true;
+        _cursor = new Point(bounds.Width / 2, bounds.Height / 2);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        _cursor = e.Location;
+        this.Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        if (e.Button == MouseButtons.Left) {
+            int x = Math.Max(0, Math.Min(_screen.Width - 1, e.X));
+            int y = Math.Max(0, Math.Min(_screen.Height - 1, e.Y));
+            PickedColor = _screen.GetPixel(x, y);
+            this.DialogResult = DialogResult.OK;
+            this.Close();
+        } else {
+            this.DialogResult = DialogResult.Cancel;
+            this.Close();
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e) {
+        if (e.KeyCode == Keys.Escape) {
+            this.DialogResult = DialogResult.Cancel;
+            this.Close();
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.DrawImageUnscaled(_screen, 0, 0);
+        int x = Math.Max(0, Math.Min(_screen.Width - 1, _cursor.X));
+        int y = Math.Max(0, Math.Min(_screen.Height - 1, _cursor.Y));
+        Color c = _screen.GetPixel(x, y);
+        string hex = string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
+        int bx = x + 22;
+        int by = y + 22;
+        if (bx + 178 > this.Width) bx = x - 196;
+        if (by + 62 > this.Height) by = y - 78;
+
+        using (var bg = new SolidBrush(Color.FromArgb(228, 22, 24, 30)))
+        using (var border = new Pen(Color.FromArgb(140, 255, 255, 255), 1.2f))
+        using (var swatch = new SolidBrush(c))
+        using (var titleFont = new Font("Consolas", 11f, FontStyle.Bold))
+        using (var subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular))
+        {
+            var rect = new Rectangle(bx, by, 174, 54);
+            e.Graphics.FillRectangle(bg, rect);
+            e.Graphics.DrawRectangle(border, rect);
+            e.Graphics.FillRectangle(swatch, new Rectangle(bx + 10, by + 10, 34, 34));
+            e.Graphics.DrawRectangle(Pens.White, new Rectangle(bx + 10, by + 10, 34, 34));
+            e.Graphics.DrawString(hex, titleFont, Brushes.White, bx + 52, by + 9);
+            e.Graphics.DrawString(string.Format("RGB {0},{1},{2}", c.R, c.G, c.B), subFont, Brushes.LightGray, bx + 52, by + 30);
+        }
+    }
+}
+"@ -ReferencedAssemblies System.Windows.Forms,System.Drawing
+
+[void][CtDpi]::SetProcessDPIAware()
+try {
+  $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $form = New-Object CtEyedropperForm($bmp, $vs)
+  $res = $form.ShowDialog()
+  $picked = $form.PickedColor
+  $form.Dispose()
+  $bmp.Dispose()
+  if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $null -ne $picked) {
+    Write-Output ("{0},{1},{2}" -f $picked.R, $picked.G, $picked.B)
+  }
+} catch {
+  $dlg = New-Object System.Windows.Forms.ColorDialog
+  $dlg.FullOpen = $true
+  if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output ("{0},{1},{2}" -f $dlg.Color.R, $dlg.Color.G, $dlg.Color.B)
+  }
+}
+"##;
         let output = Command::new("powershell")
             .args(["-STA", "-NoProfile", "-Command", script])
             .creation_flags(CREATE_NO_WINDOW)
@@ -186,16 +302,12 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         if text.is_empty() {
             return Ok(None);
         }
-        let nums: Vec<u8> = text
-            .split(',')
-            .filter_map(|p| p.trim().parse::<u8>().ok())
-            .collect();
-        if nums.len() < 3 {
+        let Some((r, g, b)) = parse_rgb_triplet(&text) else {
             return Err(ToolkitError::CommandFailed(format!(
                 "无法解析系统取色结果：{text}"
             )));
-        }
-        Ok(Some(make_swatch(nums[0], nums[1], nums[2], None)))
+        };
+        Ok(Some(make_swatch(r, g, b, None)))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
@@ -220,5 +332,7 @@ mod tests {
 
         let black = make_swatch(0, 0, 0, None);
         assert_eq!(black.cmyk_css, "C0 M0 Y0 K100");
+        assert_eq!(parse_rgb_triplet("255, 107, 0\r\n"), Some((255, 107, 0)));
+        assert_eq!(parse_rgb_triplet("invalid"), None);
     }
 }

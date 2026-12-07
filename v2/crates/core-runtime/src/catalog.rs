@@ -77,6 +77,8 @@ pub struct MarketplaceIndexEntry {
     #[serde(default)]
     pub repo_url: Option<String>,
     #[serde(default)]
+    pub template_id: Option<String>,
+    #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
