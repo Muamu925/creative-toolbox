@@ -59,6 +59,16 @@ jobs:
         run: |
           $versionConfig = Join-Path $env:RUNNER_TEMP 'ct-v2-probe.json'
           '{"version":"1.9.9"}' | Set-Content -LiteralPath $versionConfig -Encoding utf8
+          # The backend uses CARGO_PKG_VERSION to decide whether an update is newer.
+          $cargo = Resolve-Path '..\..\Cargo.toml'
+          $manifest = [IO.File]::ReadAllText($cargo)
+          $manifest = [regex]::Replace($manifest, '(?m)^version = "2\.0\.0"(?=\r?$)', 'version = "1.9.9"')
+          [IO.File]::WriteAllText($cargo, $manifest)
+          $lock = Resolve-Path '..\..\Cargo.lock'
+          $localVersion = '(?m)^(name = "(?:creative-toolbox-desktop|core-(?:plugin|runtime|launcher|autosave|fonts|system|assistant|cleaner|toolkit|updater))"\r?\nversion = )"2\.0\.0"'
+          $lockfile = [IO.File]::ReadAllText($lock)
+          if ([regex]::Matches($lockfile, $localVersion).Count -ne 11) { throw 'Unexpected probe lockfile workspace members' }
+          [IO.File]::WriteAllText($lock, [regex]::Replace($lockfile, $localVersion, '$1"1.9.9"'))
           & .\node_modules\.bin\tauri.CMD build --ci --no-bundle --target x86_64-pc-windows-msvc --config $versionConfig -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item -LiteralPath '..\..\target\x86_64-pc-windows-msvc\release\creative-toolbox-desktop.exe' -Destination (Join-Path $env:RUNNER_TEMP 'ct-v2-windows/upgrade-probe-1.9.9.exe')
