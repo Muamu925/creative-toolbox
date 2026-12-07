@@ -42,12 +42,28 @@ jobs:
       - name: Run locked Rust workspace tests
         run: cargo test --workspace --locked
       - name: Check Windows Clippy diagnostics
-        continue-on-error: true
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build Windows x64 NSIS installer
-        run: pnpm --dir apps/desktop tauri build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+        working-directory: v2/apps/desktop
+        run: |
+          & .\node_modules\.bin\tauri.CMD build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = Resolve-Path '..\..\target\x86_64-pc-windows-msvc\release'
+          $installers = @(Get-ChildItem -LiteralPath (Join-Path $release 'bundle/nsis') -Filter '*-setup.exe')
+          if ($installers.Count -ne 1) { throw 'Expected exactly one NSIS installer' }
+          $output = Join-Path $env:RUNNER_TEMP 'ct-v2-windows'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          Copy-Item -LiteralPath $installers[0].FullName -Destination (Join-Path $output 'setup.exe')
+      - name: Build isolated older executable for local update verification
+        working-directory: v2/apps/desktop
+        run: |
+          $versionConfig = Join-Path $env:RUNNER_TEMP 'ct-v2-probe.json'
+          '{"version":"1.9.9"}' | Set-Content -LiteralPath $versionConfig -Encoding utf8
+          & .\node_modules\.bin\tauri.CMD build --ci --no-bundle --target x86_64-pc-windows-msvc --config $versionConfig -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath '..\..\target\x86_64-pc-windows-msvc\release\creative-toolbox-desktop.exe' -Destination (Join-Path $env:RUNNER_TEMP 'ct-v2-windows/upgrade-probe-1.9.9.exe')
       - uses: actions/upload-artifact@v7.0.1
         with:
           name: v2-windows-x86_64-nsis
           if-no-files-found: error
-          path: v2/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          path: ${{ runner.temp }}/ct-v2-windows/*.exe
