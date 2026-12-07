@@ -1326,7 +1326,7 @@ fn probe_nvidia_smi_windows() -> Vec<GpuTelemetryEntry> {
     parse_nvidia_smi_csv(&text)
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn parse_windows_telemetry_json(
     raw_json: &str,
     collected_at: String,
