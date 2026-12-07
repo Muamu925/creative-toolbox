@@ -1,0 +1,8 @@
+packages:
+  - "apps/*"
+
+verifyDepsBeforeRun: false
+
+allowBuilds:
+  esbuild: true
+  "@tailwindcss/oxide": true

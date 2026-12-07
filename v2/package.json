@@ -1,0 +1,14 @@
+{
+  "name": "creative-toolbox-v2",
+  "private": true,
+  "version": "2.0.0",
+  "scripts": {
+    "dev": "pnpm --dir apps/desktop tauri dev",
+    "dev:web": "pnpm --dir apps/desktop dev",
+    "build": "pnpm --dir apps/desktop build",
+    "build:macos-aip": "pnpm --dir apps/desktop tauri build --bundles app --config src-tauri/tauri.macos-aip.conf.json",
+    "typecheck": "pnpm --dir apps/desktop typecheck",
+    "test:rust": "cargo test --workspace",
+    "check": "cargo check --workspace && pnpm --dir apps/desktop typecheck"
+  }
+}

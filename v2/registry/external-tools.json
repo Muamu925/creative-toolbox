@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "tools": [
+    {
+      "id": "codex-timezone-rev",
+      "name": "Codex 时区启动器",
+      "category": "AI 环境",
+      "summary": "为 Codex 客户端按进程注入独立 IANA 时区与启动环境。",
+      "license": "开源",
+      "homepage": "https://github.com/iUshio/codexTimeZoneRev",
+      "releases_url": "https://github.com/iUshio/codexTimeZoneRev/releases",
+      "tags": ["codex", "时区", "启动器", "AI"],
+      "detect": {
+        "macos": {
+          "app_names": ["Codex 时区启动器.app", "CodexTimezone.app", "codex_timezone.app"],
+          "bundle_ids": ["com.fei-away.codextimezone"],
+          "cli_names": ["codex_timezone"]
+        },
+        "windows": {
+          "exe_names": ["codex_timezone.exe"],
+          "known_paths": ["%LOCALAPPDATA%\\Programs\\codex_timezone\\codex_timezone.exe"],
+          "cli_names": ["codex_timezone.exe"]
+        }
+      }
+    },
+    {
+      "id": "cc-switch",
+      "name": "CC Switch",
+      "category": "AI 环境",
+      "summary": "管理 Claude Code、Codex 与 Gemini CLI 的 Provider 及 MCP 配置。",
+      "license": "MIT",
+      "homepage": "https://github.com/farion1231/cc-switch",
+      "releases_url": "https://github.com/farion1231/cc-switch/releases",
+      "tags": ["cc-switch", "provider", "mcp", "codex", "claude"],
+      "detect": {
+        "macos": {
+          "app_names": ["CC Switch.app", "cc-switch.app"],
+          "bundle_ids": ["com.ccswitch", "io.ccswitch"],
+          "cli_names": ["cc-switch"]
+        },
+        "windows": {
+          "exe_names": ["cc-switch.exe", "CC Switch.exe"],
+          "known_paths": ["%LOCALAPPDATA%\\CC Switch\\cc-switch.exe"],
+          "cli_names": ["cc-switch.exe"]
+        }
+      }
+    },
+    {
+      "id": "cockpit-tools",
+      "name": "Cockpit Tools",
+      "category": "AI 环境",
+      "summary": "管理主流 AI IDE 的多账号切换、配额查看与多开实例。",
+      "license": "开源",
+      "homepage": "https://github.com/jlcodes99/cockpit-tools",
+      "releases_url": "https://github.com/jlcodes99/cockpit-tools/releases",
+      "tags": ["cockpit", "账号", "配额", "多开", "AI IDE"],
+      "detect": {
+        "macos": {
+          "app_names": ["Cockpit Tools.app", "cockpit-tools.app"],
+          "bundle_ids": ["com.cockpit.tools", "cockpit-tools"],
+          "cli_names": ["cockpit-tools"]
+        },
+        "windows": {
+          "exe_names": ["cockpit-tools.exe", "Cockpit Tools.exe"],
+          "known_paths": ["%LOCALAPPDATA%\\Programs\\cockpit-tools\\cockpit-tools.exe"],
+          "cli_names": ["cockpit-tools.exe"]
+        }
+      }
+    },
+    {
+      "id": "beeref",
+      "name": "BeeRef",
+      "category": "图像设计",
+      "summary": "开源参考图画板，支持无边界排列、缩放与窗口置顶。",
+      "license": "GPL-3.0",
+      "homepage": "https://github.com/rbreu/beeref",
+      "releases_url": "https://github.com/rbreu/beeref/releases",
+      "tags": ["参考图", "画板", "置顶"],
+      "detect": {
+        "macos": {
+          "app_names": ["BeeRef.app"],
+          "bundle_ids": ["org.beeref.BeeRef"],
+          "cli_names": ["beeref"]
+        },
+        "windows": {
+          "exe_names": ["BeeRef.exe"],
+          "known_paths": ["%PROGRAMFILES%\\BeeRef\\BeeRef.exe"],
+          "cli_names": ["BeeRef.exe"]
+        }
+      }
+    },
+    {
+      "id": "lossless-cut",
+      "name": "LosslessCut",
+      "category": "音视频",
+      "summary": "基于 FFmpeg 的无损音视频剪辑、抽帧与轨道提取工具。",
+      "license": "GPL-2.0",
+      "homepage": "https://github.com/mifi/lossless-cut",
+      "releases_url": "https://github.com/mifi/lossless-cut/releases",
+      "tags": ["视频", "剪辑", "ffmpeg", "无损"],
+      "detect": {
+        "macos": {
+          "app_names": ["LosslessCut.app"],
+          "bundle_ids": ["no.mifi.losslesscut-mac"],
+          "cli_names": ["losslesscut"]
+        },
+        "windows": {
+          "exe_names": ["LosslessCut.exe"],
+          "known_paths": ["%LOCALAPPDATA%\\Programs\\LosslessCut\\LosslessCut.exe"],
+          "cli_names": ["LosslessCut.exe"]
+        }
+      }
+    },
+    {
+      "id": "upscayl",
+      "name": "Upscayl",
+      "category": "图像设计",
+      "summary": "离线本地图像超分辨率放大工具，适用于低分辨率素材处理。",
+      "license": "AGPL-3.0",
+      "homepage": "https://github.com/upscayl/upscayl",
+      "releases_url": "https://github.com/upscayl/upscayl/releases",
+      "tags": ["放大", "超分", "离线"],
+      "detect": {
+        "macos": {
+          "app_names": ["Upscayl.app"],
+          "bundle_ids": ["org.upscayl.Upscayl"],
+          "cli_names": ["upscayl"]
+        },
+        "windows": {
+          "exe_names": ["Upscayl.exe"],
+          "known_paths": ["%PROGRAMFILES%\\Upscayl\\Upscayl.exe"],
+          "cli_names": ["Upscayl.exe"]
+        }
+      }
+    }
+  ]
+}

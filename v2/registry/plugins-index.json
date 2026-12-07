@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-06",
+  "plugins": [
+    {
+      "id": "vtracer-svg",
+      "name": "位图转矢量 SVG",
+      "version": "1.0.0",
+      "description": "离线将 PNG、JPG、WebP 转换为可编辑的彩色或黑白矢量 SVG。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "cli-tool",
+      "category": "图像与矢量",
+      "status": "installed",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["fs.read", "fs.write"],
+      "tags": ["svg", "矢量", "描摹", "vtracer"]
+    },
+    {
+      "id": "image-inspector",
+      "name": "图像规格检查",
+      "version": "1.0.0",
+      "description": "读取图像分辨率、宽高比、色彩深度、文件体积与 SHA-256 摘要。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "cli-tool",
+      "category": "图像与矢量",
+      "status": "installed",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["fs.read", "fs.write"],
+      "tags": ["图片", "分辨率", "sha256", "校验"]
+    },
+    {
+      "id": "env-launcher-preview",
+      "name": "时区与环境启动器",
+      "version": "0.2.0",
+      "description": "为指定应用配置独立 IANA 时区、代理、隔离目录及 Hook 指纹授权。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "app-launcher",
+      "category": "AI 环境",
+      "status": "installed",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["process.spawn", "net.http", "fs.read"],
+      "tags": ["时区", "启动器", "cc-switch", "cockpit-tools"]
+    },
+    {
+      "id": "autosave-guard",
+      "name": "文档自动保存监控",
+      "version": "0.2.0-planned",
+      "description": "读取原生 Autosave Lite 守护记录，呈现文档保存请求与落盘确认状态。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "web-panel",
+      "category": "文档保护",
+      "status": "planned",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["fs.read"],
+      "tags": ["自动保存", "illustrator", "photoshop"]
+    },
+    {
+      "id": "font-shelf",
+      "name": "本地字体管理",
+      "version": "0.1.0-planned",
+      "description": "管理系统字体与未安装字体目录，支持授权分组、多栏对比与临时激活。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "web-panel",
+      "category": "字体与排版",
+      "status": "planned",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["fs.read", "system.fonts"],
+      "tags": ["字体", "分组", "临时激活", "字形索引"]
+    },
+    {
+      "id": "illustrator-bridge",
+      "name": "Illustrator 原生插件桥",
+      "version": "0.1.0-planned",
+      "description": "跨平台原生 .aip 插件，支持转曲文字还原、文本框合并与可靠保存。",
+      "author": "Creative Toolbox",
+      "license": "MIT",
+      "kind": "host-script",
+      "category": "设计宿主",
+      "status": "planned",
+      "repo_url": "https://github.com/Muamu925/creative-toolbox",
+      "permissions": ["host.illustrator", "system.fonts", "fs.read", "fs.write"],
+      "tags": ["illustrator", "转曲还原", "aip", "原生插件"]
+    }
+  ]
+}

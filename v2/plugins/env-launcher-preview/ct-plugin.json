@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "env-launcher-preview",
+  "name": "时区与环境启动器",
+  "version": "0.2.0",
+  "description": "按进程注入独立 IANA 时区、代理、隔离目录及外部工具联动。",
+  "author": "Creative Toolbox",
+  "license": "MIT",
+  "kind": "app-launcher",
+  "category": "AI 环境",
+  "tags": ["时区", "启动器", "env", "cc-switch", "cockpit-tools"],
+  "default_enabled": false,
+  "accepted_extensions": [],
+  "permissions": ["process.spawn", "net.http", "fs.read"],
+  "config_schema": [
+    {
+      "key": "default_timezone",
+      "label": "默认 IANA 时区",
+      "field_type": "select",
+      "description": "仅对新启动的目标进程生效，不修改系统全局时区。",
+      "default": "America/Los_Angeles",
+      "options": [
+        { "value": "America/Los_Angeles", "label": "美国西部（America/Los_Angeles）" },
+        { "value": "America/New_York", "label": "美国东部（America/New_York）" },
+        { "value": "Asia/Tokyo", "label": "日本东京（Asia/Tokyo）" },
+        { "value": "Asia/Singapore", "label": "新加坡（Asia/Singapore）" },
+        { "value": "Europe/London", "label": "英国伦敦（Europe/London）" }
+      ]
+    },
+    {
+      "key": "detect_ip_timezone",
+      "label": "启动前建议核对出口 IP 时区",
+      "field_type": "boolean",
+      "default": true
+    },
+    {
+      "key": "pre_launch_hook",
+      "label": "启动前 Hook",
+      "field_type": "text",
+      "description": "支持绑定关联工具配置或可执行 Hook 文件。",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "launcher",
+    "target_app": null,
+    "supports_timezone": true,
+    "supports_proxy": true,
+    "supports_hooks": true
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "../../sdk/ct-plugin.schema.json",
+  "schema_version": 1,
+  "id": "ffmpeg-to-gif",
+  "name": "视频转高清 GIF（FFmpeg）",
+  "version": "1.0.0",
+  "description": "使用本机 FFmpeg 将 MP4 / MOV 片段按自适应调色板导出为高清小体积 GIF，适合作品集与设计演示。",
+  "author": "Creative Toolbox Community",
+  "license": "MIT",
+  "homepage": "https://ffmpeg.org/",
+  "kind": "cli-tool",
+  "category": "音视频与动效",
+  "tags": ["gif", "ffmpeg", "视频", "作品集"],
+  "default_enabled": true,
+  "accepted_extensions": ["mp4", "mov", "webm", "mkv"],
+  "permissions": ["fs.read", "fs.write", "process.spawn"],
+  "runtime": {
+    "id": "ffmpeg",
+    "kind": "external",
+    "label": "FFmpeg 音视频处理引擎"
+  },
+  "config_schema": [
+    {
+      "key": "fps",
+      "label": "输出帧率（FPS）",
+      "field_type": "slider",
+      "description": "12–15 fps 兼顾流畅度与体积，高帧率适合动效细节展示。",
+      "default": 15,
+      "min": 5,
+      "max": 30,
+      "step": 1
+    },
+    {
+      "key": "width",
+      "label": "目标宽度（像素，高度等比缩放）",
+      "field_type": "number",
+      "default": 960,
+      "min": 240,
+      "max": 2560,
+      "step": 20
+    },
+    {
+      "key": "output_dir",
+      "label": "输出目录（留空则输出到原视频同目录）",
+      "field_type": "path",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "cli",
+    "binary": "ffmpeg",
+    "input_mode": "multi_file",
+    "output_suffix": ".gif",
+    "args_template": [
+      "-y",
+      "-i", "{{input}}",
+      "-vf", "fps={{config.fps}},scale={{config.width}}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+      "{{output}}"
+    ]
+  }
+}

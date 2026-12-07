@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "image-inspector",
+  "name": "图像规格检查",
+  "version": "1.0.0",
+  "description": "离线读取图像分辨率、宽高比、色彩深度、体积与 SHA-256 摘要。",
+  "author": "Creative Toolbox",
+  "license": "MIT",
+  "kind": "cli-tool",
+  "category": "图像与矢量",
+  "tags": ["图片", "分辨率", "元信息", "sha256"],
+  "default_enabled": true,
+  "accepted_extensions": ["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+  "permissions": ["fs.read", "fs.write"],
+  "runtime": {
+    "id": "builtin:image-inspect",
+    "kind": "builtin",
+    "label": "内置图像元信息引擎"
+  },
+  "config_schema": [
+    {
+      "key": "include_sha256",
+      "label": "计算文件 SHA-256 校验值",
+      "field_type": "boolean",
+      "description": "用于素材去重与交付文件核对。",
+      "default": true
+    },
+    {
+      "key": "write_json_report",
+      "label": "同时写出 .inspect.json 报告文件",
+      "field_type": "boolean",
+      "description": "关闭时仅在右侧实时预览，不向磁盘写入额外文件。",
+      "default": false
+    },
+    {
+      "key": "output_dir",
+      "label": "输出目录",
+      "field_type": "path",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "cli",
+    "binary": "builtin:image-inspect",
+    "input_mode": "multi_file",
+    "output_suffix": ".inspect.json",
+    "args_template": [
+      "--input", "{{input}}"
+    ]
+  }
+}

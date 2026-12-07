@@ -1,0 +1,22 @@
+[package]
+name = "core-toolkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+core-plugin.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+walkdir = "2"
+
+core-cleaner.workspace = true
+
+tempfile = "3"
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"

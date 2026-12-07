@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://creativetoolbox.io/schemas/ct-plugin.v1.schema.json",
+  "title": "Creative Toolbox v2 Plugin Manifest (ct-plugin.json v1)",
+  "description": "面向创作工具箱 v2 共创生态的标准化插件清单协议。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "version",
+    "description",
+    "author",
+    "license",
+    "kind",
+    "category"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "可选 JSON Schema 引用，用于编辑器自动补全与校验。"
+    },
+    "schema_version": {
+      "const": 1,
+      "description": "协议版本，当前固定为 1。"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,46}[a-z0-9]$",
+      "minLength": 2,
+      "maxLength": 48,
+      "description": "唯一插件 ID（2–48 位小写字母、数字和连字符，首尾必须为字母或数字）。"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "正式、简短的显示名称。"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "语义化版本号，例如 1.0.0。"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "一句话功能说明。"
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "description": "作者或组织名称。"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "description": "SPDX 开源协议标识，例如 MIT、Apache-2.0。"
+    },
+    "homepage": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "项目主页或 GitHub 仓库地址。"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["cli-tool", "app-launcher", "host-script", "web-panel"],
+      "description": "插件运行形态。"
+    },
+    "category": {
+      "type": "string",
+      "minLength": 1,
+      "description": "功能分类名称。"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "default_enabled": {
+      "type": "boolean",
+      "default": true
+    },
+    "accepted_extensions": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "工作台拖放匹配支持的文件后缀（不含点号、小写）。"
+    },
+    "permissions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "fs.read",
+          "fs.write",
+          "net.http",
+          "process.spawn",
+          "host.illustrator",
+          "host.photoshop",
+          "clipboard",
+          "system.fonts",
+          "runtime.download"
+        ]
+      },
+      "default": []
+    },
+    "runtime": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["id", "kind", "label"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["builtin", "external"] },
+        "label": { "type": "string", "minLength": 1 }
+      }
+    },
+    "config_schema": {
+      "type": "array",
+      "default": [],
+      "items": { "$ref": "#/$defs/configField" }
+    },
+    "action": {
+      "oneOf": [
+        { "$ref": "#/$defs/cliAction" },
+        { "$ref": "#/$defs/launcherAction" },
+        { "$ref": "#/$defs/hostScriptAction" },
+        { "type": "null" }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "cli-tool" } } },
+      "then": {
+        "required": ["action"],
+        "properties": { "action": { "$ref": "#/$defs/cliAction" } }
+      }
+    }
+  ],
+  "$defs": {
+    "configField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label", "field_type"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$"
+        },
+        "label": { "type": "string", "minLength": 1 },
+        "field_type": {
+          "type": "string",
+          "enum": ["text", "number", "slider", "boolean", "select", "path"]
+        },
+        "description": { "type": ["string", "null"] },
+        "default": {},
+        "min": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "step": { "type": ["number", "null"] },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": {
+              "value": { "type": "string" },
+              "label": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "required": { "type": "boolean", "default": false }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "field_type": { "const": "select" } } },
+          "then": {
+            "required": ["options"],
+            "properties": { "options": { "minItems": 1 } }
+          }
+        }
+      ]
+    },
+    "cliAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "binary", "args_template"],
+      "properties": {
+        "type": { "const": "cli" },
+        "binary": { "type": "string", "minLength": 1 },
+        "args_template": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "output_suffix": { "type": ["string", "null"] },
+        "input_mode": {
+          "type": "string",
+          "enum": ["single_file", "multi_file", "none"],
+          "default": "multi_file"
+        }
+      }
+    },
+    "launcherAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "launcher" },
+        "target_app": { "type": ["string", "null"] },
+        "supports_timezone": { "type": "boolean", "default": false },
+        "supports_proxy": { "type": "boolean", "default": false },
+        "supports_hooks": { "type": "boolean", "default": false }
+      }
+    },
+    "hostScriptAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "host", "script_entry"],
+      "properties": {
+        "type": { "const": "host_script" },
+        "host": { "type": "string", "minLength": 1 },
+        "script_entry": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

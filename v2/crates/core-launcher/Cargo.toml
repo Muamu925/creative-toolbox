@@ -1,0 +1,24 @@
+[package]
+name = "core-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+core-plugin.workspace = true
+dirs.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+hex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
+[dev-dependencies]
+tempfile = "3"

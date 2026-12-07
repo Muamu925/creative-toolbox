@@ -1,0 +1,46 @@
+{
+  "$schema": "../../sdk/ct-plugin.schema.json",
+  "schema_version": 1,
+  "id": "illustrator-artboard-tidy",
+  "name": "Illustrator 画板规范命名与清单",
+  "version": "1.0.0",
+  "description": "按从上到下、从左到右视觉顺序批量重命名当前 AI 文档画板，并可选输出毫米/像素尺寸交付摘要。",
+  "author": "Creative Toolbox Community",
+  "license": "MIT",
+  "kind": "host-script",
+  "category": "Adobe 与宿主增强",
+  "tags": ["illustrator", "jsx", "画板", "重命名", "规范"],
+  "default_enabled": true,
+  "accepted_extensions": ["ai", "eps", "pdf"],
+  "permissions": ["host.illustrator", "fs.read"],
+  "config_schema": [
+    {
+      "key": "prefix",
+      "label": "画板名称前缀",
+      "field_type": "text",
+      "description": "例如 Banner_ 或 Poster_，后接两位数序号。",
+      "default": "Artboard_"
+    },
+    {
+      "key": "include_mm_size",
+      "label": "在画板名末尾附带毫米尺寸（宽x高mm）",
+      "field_type": "boolean",
+      "default": true
+    },
+    {
+      "key": "row_tolerance_pt",
+      "label": "同行判定容差（pt）",
+      "field_type": "number",
+      "description": "画板顶部纵坐标差值小于该阈值时视为同一行。",
+      "default": 24,
+      "min": 0,
+      "max": 500,
+      "step": 2
+    }
+  ],
+  "action": {
+    "type": "host_script",
+    "host": "illustrator",
+    "script_entry": "scripts/artboard-tidy.jsx"
+  }
+}

@@ -1,10 +1,20 @@
-name: Desktop build and release
+name: Legacy v0.x Desktop build and release
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    tags: ['v*']
+    branches: [legacy/v0.10]
+    tags: ['v0.*']
+    paths:
+      - 'creative_toolbox/**'
+      - 'pyproject.toml'
+      - 'tests/**'
+      - 'tools/**'
   pull_request:
+    branches: [legacy/v0.10]
+    paths:
+      - 'creative_toolbox/**'
+      - 'pyproject.toml'
+      - 'tests/**'
 
 permissions:
   contents: read

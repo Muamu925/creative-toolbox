@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../docs/": "docs/",
+      "../../../plugins/": "plugins/",
+      "../../../registry/": "registry/",
+      "../../../native-extensions/illustrator-aip/build/products/CTTextRecovery.aip/": "native-extensions/illustrator-aip/CTTextRecovery.aip/"
+    }
+  }
+}

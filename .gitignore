@@ -1,11 +1,25 @@
+# Python / Legacy v0.x
 .venv/
+.venv-mac/
 __pycache__/
 *.py[cod]
 *.egg-info/
 build/
 dist/
-.runtime/
 artifacts/
-.DS_Store
 
-.venv-mac/
+# Creative Toolbox v2 (Rust / Tauri / Frontend)
+v2/target/
+v2/node_modules/
+v2/apps/desktop/node_modules/
+v2/apps/desktop/dist/
+v2/apps/desktop/src-tauri/gen/
+v2/apps/desktop/src-tauri/target/
+v2/native-extensions/illustrator-aip/build/
+*.log
+
+# Local SDK, Agent Skills & OS Metadata
+.runtime/
+.agents/
+skills-lock.json
+.DS_Store

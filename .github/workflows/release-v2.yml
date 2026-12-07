@@ -1,0 +1,200 @@
+# 双平台（macOS Apple Silicon + Windows x64）手动触发构建与统一 latest.json 发布工作流
+# 说明：采用 workflow_dispatch 手动触发，避免自动覆盖本机带 Adobe Illustrator SDK (.aip) 的 macOS 发布包。
+name: Release Creative Toolbox v2 (macOS + Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（例如 2.0.1，不带 v 前缀）"
+        required: true
+        type: string
+      channel:
+        description: "更新通道"
+        required: true
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - beta
+      notes:
+        description: "更新日志（可选）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (darwin-aarch64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Install dependencies
+        run: pnpm --dir v2 install --frozen-lockfile
+
+      - name: Verify Rust & frontend
+        run: |
+          cargo test --manifest-path v2/Cargo.toml --workspace --locked
+          pnpm --dir v2/apps/desktop typecheck
+          node v2/scripts/validate-plugins.mjs
+
+      - name: Build macOS .app bundle
+        run: pnpm --dir v2/apps/desktop tauri build --bundles app --target aarch64-apple-darwin
+
+      - name: Pack macOS updater tarball & manifest
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          node v2/scripts/release-pack.mjs \
+            --platform darwin-aarch64 \
+            --channel "${INPUT_CHANNEL}" \
+            --set-version "${INPUT_VERSION}" \
+            --notes "${INPUT_NOTES}" \
+            --app "v2/target/aarch64-apple-darwin/release/bundle/macos/创作工具箱 v2.app" \
+            --out-dir "dist-updater/macos"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-macos-aarch64
+          path: dist-updater/macos/*
+
+  build-windows:
+    name: Build Windows (windows-x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install dependencies
+        run: pnpm --dir v2 install --frozen-lockfile
+
+      - name: Verify Rust & frontend
+        shell: pwsh
+        run: |
+          cargo test --manifest-path v2/Cargo.toml --workspace --locked
+          pnpm --dir v2/apps/desktop typecheck
+          node v2/scripts/validate-plugins.mjs
+
+      - name: Build Windows NSIS installer
+        run: pnpm --dir v2/apps/desktop tauri build --bundles nsis --target x86_64-pc-windows-msvc
+
+      - name: Pack Windows updater artifact & manifest
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          $nsisExe = Get-ChildItem -Path "v2/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $nsisExe) { throw "未找到 NSIS 安装包 (*-setup.exe)" }
+          node v2/scripts/release-pack.mjs `
+            --platform windows-x86_64 `
+            --channel "$env:INPUT_CHANNEL" `
+            --set-version "$env:INPUT_VERSION" `
+            --notes "$env:INPUT_NOTES" `
+            --artifact "$($nsisExe.FullName)" `
+            --out-dir "dist-updater/windows"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: updater-windows-x86_64
+          path: dist-updater/windows/*
+
+  publish-release:
+    name: Merge Dual-Platform Manifest & Publish Release
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-macos-aarch64
+          path: release-stage/macos
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: updater-windows-x86_64
+          path: release-stage/windows
+
+      - name: Merge macOS & Windows entries into unified latest.json
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          MANIFEST_NAME="latest.json"
+          if [ "${INPUT_CHANNEL}" = "beta" ]; then
+            MANIFEST_NAME="latest-beta.json"
+          fi
+          mkdir -p release-stage/final
+          cp release-stage/macos/*.tar.gz release-stage/final/
+          cp release-stage/windows/*.exe release-stage/final/
+          WIN_EXE="$(ls release-stage/final/*.exe | head -n 1)"
+          node v2/scripts/release-pack.mjs \
+            --platform windows-x86_64 \
+            --channel "${INPUT_CHANNEL}" \
+            --set-version "${INPUT_VERSION}" \
+            --notes "${INPUT_NOTES}" \
+            --artifact "${WIN_EXE}" \
+            --merge-manifest "release-stage/macos/${MANIFEST_NAME}" \
+            --out-dir "release-stage/final"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          TAG="v${INPUT_VERSION}"
+          PRERELEASE_FLAG=""
+          if [ "${INPUT_CHANNEL}" = "beta" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-stage/final/* --clobber
+          else
+            gh release create "${TAG}" \
+              release-stage/final/* \
+              --title "创作工具箱 v${INPUT_VERSION}" \
+              --notes "${INPUT_NOTES:-双平台（macOS Apple Silicon + Windows x64）发布包与统一在线更新清单}" \
+              ${PRERELEASE_FLAG}
+          fi

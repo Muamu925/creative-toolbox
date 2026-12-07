@@ -1,0 +1,65 @@
+{
+  "$schema": "../../sdk/ct-plugin.schema.json",
+  "schema_version": 1,
+  "id": "oxipng-optimize",
+  "name": "PNG 无损极限压缩（OxiPNG）",
+  "version": "1.0.0",
+  "description": "调用开源多线程 OxiPNG 引擎无损压缩 PNG 切图与交付稿，可选清理非必要元数据块。",
+  "author": "Creative Toolbox Community",
+  "license": "MIT",
+  "homepage": "https://github.com/shssoichiro/oxipng",
+  "kind": "cli-tool",
+  "category": "图像与矢量",
+  "tags": ["png", "压缩", "无损", "oxipng", "交付"],
+  "default_enabled": true,
+  "accepted_extensions": ["png"],
+  "permissions": ["fs.read", "fs.write", "process.spawn"],
+  "runtime": {
+    "id": "oxipng",
+    "kind": "external",
+    "label": "OxiPNG 无损压缩引擎"
+  },
+  "config_schema": [
+    {
+      "key": "level",
+      "label": "压缩等级",
+      "field_type": "select",
+      "description": "等级 4 在速度与体积间最均衡，max 耗时更长但体积最小。",
+      "default": "4",
+      "options": [
+        { "value": "2", "label": "快速（-o 2）" },
+        { "value": "4", "label": "均衡推荐（-o 4）" },
+        { "value": "6", "label": "高压缩（-o 6）" },
+        { "value": "max", "label": "极限（-o max）" }
+      ]
+    },
+    {
+      "key": "strip_mode",
+      "label": "元数据清理",
+      "field_type": "select",
+      "default": "safe",
+      "options": [
+        { "value": "safe", "label": "安全清理（保留色彩配置）" },
+        { "value": "all", "label": "全部清理（极致体积）" }
+      ]
+    },
+    {
+      "key": "output_dir",
+      "label": "输出目录（留空则输出到原图同目录）",
+      "field_type": "path",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "cli",
+    "binary": "oxipng",
+    "input_mode": "multi_file",
+    "output_suffix": ".min.png",
+    "args_template": [
+      "-o", "{{config.level}}",
+      "--strip", "{{config.strip_mode}}",
+      "--out", "{{output}}",
+      "{{input}}"
+    ]
+  }
+}

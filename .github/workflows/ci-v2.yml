@@ -1,0 +1,63 @@
+name: Creative Toolbox v2 CI (macOS + Windows)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "v2/**"
+      - ".github/workflows/ci-v2.yml"
+  pull_request:
+    paths:
+      - "v2/**"
+      - ".github/workflows/ci-v2.yml"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: v2
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v2 -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Rust fmt & strict clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust workspace unit tests
+        run: cargo test --workspace --locked
+
+      - name: Frontend typecheck, build & plugin validation
+        run: |
+          pnpm --dir apps/desktop typecheck
+          pnpm --dir apps/desktop build
+          node scripts/validate-plugins.mjs

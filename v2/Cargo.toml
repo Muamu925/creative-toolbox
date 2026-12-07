@@ -1,0 +1,47 @@
+[workspace]
+members = [
+  "crates/core-plugin",
+  "crates/core-runtime",
+  "crates/core-launcher",
+  "crates/core-autosave",
+  "crates/core-fonts",
+  "crates/core-system",
+  "crates/core-assistant",
+  "crates/core-cleaner",
+  "crates/core-toolkit",
+  "crates/core-updater",
+  "apps/desktop/src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+sha2 = "0.10"
+hex = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+vtracer = "0.6"
+core-plugin = { path = "crates/core-plugin" }
+core-runtime = { path = "crates/core-runtime" }
+core-launcher = { path = "crates/core-launcher" }
+core-autosave = { path = "crates/core-autosave" }
+core-fonts = { path = "crates/core-fonts" }
+core-system = { path = "crates/core-system" }
+core-assistant = { path = "crates/core-assistant" }
+core-cleaner = { path = "crates/core-cleaner" }
+core-toolkit = { path = "crates/core-toolkit" }
+core-updater = { path = "crates/core-updater" }

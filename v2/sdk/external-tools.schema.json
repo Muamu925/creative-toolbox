@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://creativetoolbox.io/schemas/external-tools.v1.schema.json",
+  "title": "Creative Toolbox v2 External Tools Catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "tools"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "category",
+          "summary",
+          "license",
+          "homepage",
+          "releases_url"
+        ],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,46}[a-z0-9]$" },
+          "name": { "type": "string", "minLength": 1 },
+          "category": { "type": "string", "minLength": 1 },
+          "summary": { "type": "string", "minLength": 1 },
+          "license": { "type": "string", "minLength": 1 },
+          "homepage": { "type": "string", "format": "uri" },
+          "releases_url": { "type": "string", "format": "uri" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "detect": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "macos": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "app_names": { "type": "array", "items": { "type": "string" } },
+                  "bundle_ids": { "type": "array", "items": { "type": "string" } },
+                  "cli_names": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "windows": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "exe_names": { "type": "array", "items": { "type": "string" } },
+                  "known_paths": { "type": "array", "items": { "type": "string" } },
+                  "cli_names": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

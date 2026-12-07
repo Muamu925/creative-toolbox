@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "id": "vtracer-svg",
+  "name": "位图转矢量 SVG",
+  "version": "1.0.0",
+  "description": "离线将 PNG / JPG / WebP 位图转换为干净的彩色或黑白矢量 SVG，支持批量处理与即时预览。",
+  "author": "Creative Toolbox",
+  "license": "MIT",
+  "homepage": "https://github.com/visioncortex/vtracer",
+  "kind": "cli-tool",
+  "category": "图像与矢量",
+  "tags": ["svg", "矢量", "转曲", "logo", "vtracer"],
+  "default_enabled": true,
+  "accepted_extensions": ["png", "jpg", "jpeg", "webp", "bmp"],
+  "permissions": ["fs.read", "fs.write"],
+  "runtime": {
+    "id": "builtin:vtracer",
+    "kind": "builtin",
+    "label": "内置 VTracer 矢量引擎"
+  },
+  "config_schema": [
+    {
+      "key": "preset",
+      "label": "追踪预设",
+      "field_type": "select",
+      "description": "海报适合 Logo 与扁平插画，黑白适合线稿，照片适合渐变丰富的画面。",
+      "default": "poster",
+      "options": [
+        { "value": "poster", "label": "海报 / Logo（推荐）" },
+        { "value": "binary", "label": "黑白线稿" },
+        { "value": "photo", "label": "照片细节" }
+      ]
+    },
+    {
+      "key": "color_mode",
+      "label": "色彩模式",
+      "field_type": "select",
+      "default": "color",
+      "options": [
+        { "value": "color", "label": "彩色分层" },
+        { "value": "binary", "label": "单色黑白" }
+      ]
+    },
+    {
+      "key": "filter_speckle",
+      "label": "杂点过滤阈值",
+      "field_type": "slider",
+      "description": "值越大越忽略细小噪点，轮廓更简洁。",
+      "default": 4,
+      "min": 0,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "key": "color_precision",
+      "label": "色彩精度",
+      "field_type": "slider",
+      "description": "控制颜色量化精度（1–8），默认 6 兼顾体积与还原度。",
+      "default": 6,
+      "min": 1,
+      "max": 8,
+      "step": 1
+    },
+    {
+      "key": "layer_difference",
+      "label": "图层色差步进",
+      "field_type": "slider",
+      "description": "数值越大，相近色块越容易合并为更少路径。",
+      "default": 16,
+      "min": 0,
+      "max": 64,
+      "step": 2
+    },
+    {
+      "key": "output_dir",
+      "label": "输出目录",
+      "field_type": "path",
+      "description": "可指定统一的 SVG 交付目录。",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "cli",
+    "binary": "builtin:vtracer",
+    "input_mode": "multi_file",
+    "output_suffix": ".svg",
+    "args_template": [
+      "--input", "{{input}}",
+      "--output", "{{output}}",
+      "--colormode", "{{config.color_mode}}",
+      "--filter_speckle", "{{config.filter_speckle}}"
+    ]
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "id": "image-batch-convert",
+  "name": "批量图片格式转换与缩放",
+  "version": "1.0.0",
+  "description": "零外部依赖离线批量转换 PNG / JPEG / WebP 格式，支持按最大宽度等比缩放与 JPEG 质量压缩。",
+  "author": "Creative Toolbox",
+  "license": "MIT",
+  "kind": "cli-tool",
+  "category": "图像与矢量",
+  "tags": ["图片", "压缩", "转换", "webp", "jpg", "png", "缩放"],
+  "default_enabled": true,
+  "accepted_extensions": ["png", "jpg", "jpeg", "webp", "bmp", "gif"],
+  "permissions": ["fs.read", "fs.write"],
+  "runtime": {
+    "id": "builtin:image-convert",
+    "kind": "builtin",
+    "label": "内置 Rust 图像转换引擎"
+  },
+  "config_schema": [
+    {
+      "key": "target_format",
+      "label": "目标格式",
+      "field_type": "select",
+      "default": "webp",
+      "options": [
+        { "value": "webp", "label": "WebP（网页与交付推荐）" },
+        { "value": "jpg", "label": "JPEG（适合照片压缩）" },
+        { "value": "png", "label": "PNG（无损透明）" }
+      ]
+    },
+    {
+      "key": "max_width",
+      "label": "最大宽度限制（像素，0 为保持原尺寸）",
+      "field_type": "slider",
+      "default": 0,
+      "min": 0,
+      "max": 4096,
+      "step": 128
+    },
+    {
+      "key": "jpeg_quality",
+      "label": "JPEG 压缩质量",
+      "field_type": "slider",
+      "default": 85,
+      "min": 50,
+      "max": 100,
+      "step": 5
+    },
+    {
+      "key": "output_dir",
+      "label": "输出目录",
+      "field_type": "path",
+      "description": "留空时输出到原文件同目录。",
+      "default": ""
+    }
+  ],
+  "action": {
+    "type": "cli",
+    "binary": "builtin:image-convert",
+    "input_mode": "multi_file",
+    "output_suffix": ".converted.webp",
+    "args_template": [
+      "--input", "{{input}}",
+      "--output", "{{output}}",
+      "--format", "{{config.target_format}}"
+    ]
+  }
+}
