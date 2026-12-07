@@ -13,6 +13,8 @@ v2/target/
 v2/node_modules/
 v2/apps/desktop/node_modules/
 v2/apps/desktop/dist/
+v2/promo/node_modules/
+v2/promo/dist/
 v2/apps/desktop/src-tauri/gen/
 v2/apps/desktop/src-tauri/target/
 v2/native-extensions/illustrator-aip/build/

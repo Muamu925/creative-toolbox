@@ -1,5 +1,6 @@
 packages:
   - "apps/*"
+  - "promo"
 
 verifyDepsBeforeRun: false
 

@@ -7,6 +7,8 @@
     "dev:web": "pnpm --dir apps/desktop dev",
     "build": "pnpm --dir apps/desktop build",
     "build:macos-aip": "pnpm --dir apps/desktop tauri build --bundles app --config src-tauri/tauri.macos-aip.conf.json",
+    "promo": "pnpm --dir promo dev",
+    "promo:build": "pnpm --dir promo build",
     "typecheck": "pnpm --dir apps/desktop typecheck",
     "test:rust": "cargo test --workspace",
     "check": "cargo check --workspace && pnpm --dir apps/desktop typecheck"

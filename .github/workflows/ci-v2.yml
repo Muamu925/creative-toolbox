@@ -60,4 +60,6 @@ jobs:
         run: |
           pnpm --dir apps/desktop typecheck
           pnpm --dir apps/desktop build
+          pnpm --dir promo typecheck
+          pnpm --dir promo build
           node scripts/validate-plugins.mjs

@@ -1,6 +1,7 @@
 node_modules/
 target/
 dist/
+promo/dist/
 .DS_Store
 *.log
 apps/desktop/src-tauri/gen/
