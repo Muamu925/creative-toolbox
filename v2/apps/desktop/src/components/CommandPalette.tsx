@@ -157,8 +157,8 @@ export function CommandPalette({
         id: "nav-design-toolkit",
         group: "设计辅助",
         title: "效率百宝箱",
-        meta: "剪贴板 · 暂存架 · 取色 · OCR",
-        keywords: "toolkit 百宝箱 剪贴板 净化链接 片段 暂存架 取色器 cmyk ocr 二维码",
+        meta: "剪贴板 · 暂存架 · 取色 · OCR · 版面网格",
+        keywords: "toolkit 百宝箱 剪贴板 净化链接 片段 暂存架 取色器 cmyk ocr 二维码 网格 版面 范德格拉夫 基线 layout grid",
         icon: Sparkles,
         tone: "orange",
         onSelect: () => onNavigate({ tab: "design", designSub: "toolkit" }),
@@ -533,7 +533,7 @@ export function CommandPalette({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索工具、插件，或输入 #007AFF、A4 @300、16:9 1920、24px rem..."
+                placeholder="搜索工具、插件，或输入 #007AFF、A4 @300、grid 1440 12 24 80、24px rem..."
                 className="w-full bg-transparent text-[14.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <span className="apple-kbd shrink-0">Esc</span>

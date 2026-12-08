@@ -42,4 +42,13 @@ test("aspect ratio and CSS px/rem conversions work cleanly", () => {
 
   const px = evaluateDesignerCalc("1.5rem");
   assert.equal(px[0].copyValue, "24px");
+
+  const grid = evaluateDesignerCalc("grid 1440 12 24 80");
+  assert.equal(grid.length, 1);
+  assert.equal(grid[0].category, "版面网格");
+  assert.equal(grid[0].copyValue, "84.67px");
+
+  const cnGrid = evaluateDesignerCalc("网格 210mm 6 4 15");
+  assert.equal(cnGrid.length, 1);
+  assert.equal(cnGrid[0].copyValue, "26.67mm");
 });

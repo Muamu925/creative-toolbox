@@ -318,10 +318,16 @@ fn collect_local_chunks(resource_roots: &[PathBuf]) -> Vec<(String, String, Stri
                 }
                 if let Ok(content) = fs::read_to_string(path) {
                     let label = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("doc.md");
-                    chunks.extend(extract_markdown_chunks(label, &content));
+                        .strip_prefix(&docs_dir)
+                        .ok()
+                        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_else(|| {
+                            path.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("doc.md")
+                                .to_string()
+                        });
+                    chunks.extend(extract_markdown_chunks(&label, &content));
                 }
             }
         }
@@ -393,7 +399,7 @@ pub fn search_local_docs(resource_roots: &[PathBuf], query: &str, limit: usize) 
             if score == 0 {
                 return None;
             }
-            let excerpt: String = body.chars().take(360).collect();
+            let excerpt: String = body.chars().take(560).collect();
             Some(DocSnippet {
                 source,
                 title,
@@ -412,8 +418,8 @@ fn build_system_prompt(config: &AssistantConfig, docs: &[DocSnippet]) -> String 
     let mut prompt = String::from(
         "你是「创作工具箱」内置专业设计工作流与工具助手。请使用简明、准确、正式的中文回复。\n\
          你的职责：\n\
-         1. 依据下方本机工具箱文档与插件清单，准确解答工具箱各功能（工作台、自动保存核验、字体管理与临时激活、Illustrator 转曲还原桥接、时区环境启动、插件运行、外部工具与引擎管理）的使用方法。\n\
-         2. 解答平面设计、矢量排版、印前输出、字体版权与色彩管理等专业问题。\n\
+         1. 依据下方本机工具箱文档、平面设计网格系统知识库与插件清单，准确解答工具箱各功能（工作台、闲时自动保存与核验、字体管理与临时激活、Illustrator 转曲还原桥接、版面网格系统分割计算器、时区环境启动、插件运行、外部工具与引擎管理）的使用方法。\n\
+         2. 结合权威设计理论（瑞士模块与基线网格、范德格拉夫经典装订比例、复合程序网格、W3C CLREQ 中文版心规范）解答平面设计、矢量排版、印前输出、字体版权与色彩管理等专业问题。\n\
          3. 不编造工具箱尚未实现的功能；若涉及人工确认项（如 Illustrator 插件安装或文档重开核验），须明确说明边界。\n",
     );
 
@@ -861,5 +867,39 @@ mod tests {
         assert_eq!(model, "deepseek-reasoner");
         assert_eq!(reasoning, "先检查出血");
         assert_eq!(content, "常规印刷预留 3 mm 出血。");
+    }
+
+    #[test]
+    fn retrieves_grid_systems_knowledge_base_sections() {
+        let roots = [Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")];
+        let van_de_graaf = search_local_docs(&roots, "范德格拉夫 2:3:4:6 边距", 3);
+        assert!(
+            van_de_graaf
+                .iter()
+                .any(|d| d.source.starts_with("grid-systems/") && d.title.contains("范德格拉夫")),
+            "expected Van de Graaf canon chunk, got: {van_de_graaf:?}"
+        );
+
+        let swiss = search_local_docs(&roots, "瑞士 基线网格 行距 公式", 3);
+        assert!(
+            swiss.iter().any(|d| d.source.starts_with("grid-systems/")
+                && (d.title.contains("基线") || d.excerpt.contains("基线"))),
+            "expected Swiss baseline math chunk, got: {swiss:?}"
+        );
+
+        let gerstner = search_local_docs(&roots, "Karl Gerstner 58 复合网格", 3);
+        assert!(
+            gerstner
+                .iter()
+                .any(|d| d.source.starts_with("grid-systems/") && d.title.contains("58")),
+            "expected Gerstner 58-unit grid chunk, got: {gerstner:?}"
+        );
+
+        let cjk = search_local_docs(&roots, "CLREQ 中文 天头 地脚 订口", 3);
+        assert!(
+            cjk.iter()
+                .any(|d| d.source.starts_with("grid-systems/") && d.source.contains("04-cjk")),
+            "expected CJK CLREQ chunk, got: {cjk:?}"
+        );
     }
 }

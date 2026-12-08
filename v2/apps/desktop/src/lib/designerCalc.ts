@@ -1,6 +1,6 @@
 export interface DesignerCalcResult {
   id: string;
-  category: "印刷尺寸" | "色彩转换" | "对比度" | "画幅比例" | "单位换算";
+  category: "印刷尺寸" | "色彩转换" | "对比度" | "画幅比例" | "单位换算" | "版面网格";
   title: string;
   subtitle: string;
   copyValue: string;
@@ -155,6 +155,38 @@ export function evaluateDesignerCalc(rawQuery: string): DesignerCalcResult[] {
   if (q.length < 2) return [];
 
   const results: DesignerCalcResult[] = [];
+
+  // 0. Quick layout grid column subdivision: `grid 1440 12 24 80` or `网格 210 6 4 18`
+  const gridMatch = q.match(
+    /^(?:grid|网格)\s+(\d+(?:\.\d+)?)\s*(mm|px|pt)?\s+(\d{1,2})\s*(?:栏|列|c)?(?:\s+(\d+(?:\.\d+)?))?(?:\s+(\d+(?:\.\d+)?))?$/i
+  );
+  if (gridMatch) {
+    const totalWidth = Number(gridMatch[1]);
+    const unit = (gridMatch[2]?.toLowerCase() || (totalWidth <= 450 ? "mm" : "px")) as
+      | "mm"
+      | "px"
+      | "pt";
+    const cols = Math.max(1, Math.min(24, Number(gridMatch[3])));
+    const gutter = gridMatch[4] !== undefined ? Number(gridMatch[4]) : unit === "mm" ? 4 : 24;
+    const margin = gridMatch[5] !== undefined ? Number(gridMatch[5]) : unit === "mm" ? 15 : 64;
+    const typeW = totalWidth - margin * 2;
+    const colW = (typeW - (cols - 1) * gutter) / cols;
+    if (typeW > 0 && colW > 0) {
+      const colRounded = Math.round(colW * 100) / 100;
+      const twoCol = Math.round((colW * 2 + gutter) * 100) / 100;
+      const threeCol = Math.round((colW * 3 + gutter * 2) * 100) / 100;
+      return [
+        {
+          id: `calc-grid-${totalWidth}-${cols}-${gutter}-${margin}`,
+          category: "版面网格",
+          title: `${totalWidth}${unit} · ${cols} 栏 → 单栏宽 ${colRounded}${unit}`,
+          subtitle: `版心 ${Math.round(typeW * 100) / 100}${unit}（左右边距各 ${margin}${unit} · 栏槽 ${gutter}${unit}）· 2栏 ${twoCol}${unit}${cols >= 3 ? ` · 3栏 ${threeCol}${unit}` : ""}`,
+          copyValue: `${colRounded}${unit}`,
+          badge: `${cols} 栏网格`,
+        },
+      ];
+    }
+  }
 
   // 1. Two-color WCAG contrast check: `#007AFF #FFFFFF` or `#007AFF vs #FFF`
   const twoHexMatch = q.match(

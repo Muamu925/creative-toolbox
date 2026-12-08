@@ -20,6 +20,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { AppleIconBadge } from "../../components/AppleIconBadge";
 import { SegmentedTabs } from "../../components/SegmentedTabs";
+import { LayoutGridCalculator } from "./LayoutGridCalculator";
 import { pickFilesDialog, pickSinglePathDialog } from "../../lib/tauri";
 import {
   addFileShelfItems,
@@ -52,7 +53,7 @@ interface UtilityToolkitViewProps {
   onNotify: (msg: string) => void;
 }
 
-type ToolkitPanel = "clipboard" | "shelf" | "color" | "ocr";
+type ToolkitPanel = "clipboard" | "shelf" | "color" | "ocr" | "grid";
 
 function formatFileSize(bytes?: number | null): string {
   if (bytes == null) return "--";
@@ -275,6 +276,7 @@ export function UtilityToolkitView({
             { id: "shelf", label: "素材暂存架" },
             { id: "color", label: "屏幕取色器" },
             { id: "ocr", label: "截屏识字 OCR" },
+            { id: "grid", label: "版面网格" },
           ]}
         />
       </div>
@@ -873,6 +875,9 @@ export function UtilityToolkitView({
           )}
         </section>
       )}
+
+      {/* 5. Layout Grid System Subdivision Calculator */}
+      {panel === "grid" && <LayoutGridCalculator onNotify={onNotify} />}
     </div>
   );
 }
