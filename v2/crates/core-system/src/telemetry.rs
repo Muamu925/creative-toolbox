@@ -599,6 +599,9 @@ pub fn probe_running_creative_apps() -> (Vec<DetectedCreativeApp>, bool) {
 
     #[cfg(target_os = "windows")]
     {
+        if let Some(names) = win_native::enumerate_process_names() {
+            return (match_creative_processes(&names), false);
+        }
         if let Some(out) = run_stdout("tasklist", &["/FO", "CSV", "/NH"]) {
             let lines: Vec<String> = out.lines().map(ToString::to_string).collect();
             return (match_creative_processes(&lines), false);
@@ -922,7 +925,7 @@ fn compute_memory_pressure(mem_pct: Option<u8>, swap_used_bytes: Option<u64>) ->
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub(crate) struct RawWindowsGpu {
     #[serde(default)]
     pub name: String,
@@ -1542,16 +1545,28 @@ fn cached_macos_gpus() -> (String, Vec<GpuTelemetryEntry>, Option<GpuTelemetryEn
 #[cfg(target_os = "windows")]
 fn probe_nvidia_smi_windows() -> Vec<GpuTelemetryEntry> {
     use std::os::windows::process::CommandExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static NVIDIA_SMI_MISSING: AtomicBool = AtomicBool::new(false);
+    if NVIDIA_SMI_MISSING.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     let out = Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,utilization.gpu,memory.total,memory.used,temperature.gpu,driver_version",
             "--format=csv,noheader,nounits",
         ])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    let Ok(output) = out else {
-        return Vec::new();
+    let output = match out {
+        Ok(o) => o,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                NVIDIA_SMI_MISSING.store(true, Ordering::Relaxed);
+            }
+            return Vec::new();
+        }
     };
     if !output.status.success() {
         return Vec::new();
@@ -1564,6 +1579,15 @@ fn probe_nvidia_smi_windows() -> Vec<GpuTelemetryEntry> {
 fn probe_windows_non_nvidia_gpu_usage() -> Option<u8> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static CACHE: OnceLock<Mutex<(Option<Instant>, Option<u8>)>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new((None, None)));
+    if let Ok(guard) = cache.lock() {
+        if let Some(last) = guard.0 {
+            if last.elapsed() < std::time::Duration::from_secs(15) {
+                return guard.1;
+            }
+        }
+    }
     const PS_GPU_ENGINE: &str = r#"
 $ErrorActionPreference = 'SilentlyContinue'
 $engines = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property Name,UtilizationPercentage |
@@ -1581,19 +1605,664 @@ if ($byType.Count -gt 0) {
   [int][math]::Min(100, [math]::Round($max))
 }
 "#;
-    let out = Command::new("powershell")
+    let sampled = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", PS_GPU_ENGINE])
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse::<u8>()
         .ok()
-        .map(|v| v.min(100))
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u8>()
+                .ok()
+                .map(|v| v.min(100))
+        });
+    if let Ok(mut guard) = cache.lock() {
+        guard.0 = Some(Instant::now());
+        guard.1 = sampled;
+    }
+    sampled
+}
+
+#[cfg(target_os = "windows")]
+mod win_native {
+    use super::{RawWindowsDisk, RawWindowsGpu, RawWindowsProcess, RawWindowsTelemetry};
+    use std::sync::OnceLock;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+    impl FileTime {
+        fn to_u64(self) -> u64 {
+            ((self.dw_high_date_time as u64) << 32) | (self.dw_low_date_time as u64)
+        }
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct MibIfRow {
+        wsz_name: [u16; 256],
+        dw_index: u32,
+        dw_type: u32,
+        dw_mtu: u32,
+        dw_speed: u32,
+        dw_phys_addr_len: u32,
+        b_phys_addr: [u8; 8],
+        dw_admin_status: u32,
+        dw_oper_status: u32,
+        dw_last_change: u32,
+        dw_in_octets: u32,
+        dw_in_ucast_pkts: u32,
+        dw_in_nucast_pkts: u32,
+        dw_in_discards: u32,
+        dw_in_errors: u32,
+        dw_in_unknown_protos: u32,
+        dw_out_octets: u32,
+        dw_out_ucast_pkts: u32,
+        dw_out_nucast_pkts: u32,
+        dw_out_discards: u32,
+        dw_out_errors: u32,
+        dw_out_qlen: u32,
+        dw_descr_len: u32,
+        b_descr: [u8; 256],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+        fn GetLogicalDriveStringsW(n_buffer_length: u32, lp_buffer: *mut u16) -> u32;
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+        fn GetDiskFreeSpaceExW(
+            lp_directory_name: *const u16,
+            lp_free_bytes_available_to_caller: *mut u64,
+            lp_total_number_of_bytes: *mut u64,
+            lp_total_number_of_free_bytes: *mut u64,
+        ) -> i32;
+        fn GetVolumeInformationW(
+            lp_root_path_name: *const u16,
+            lp_volume_name_buffer: *mut u16,
+            n_volume_name_size: u32,
+            lp_volume_serial_number: *mut u32,
+            lp_maximum_component_length: *mut u32,
+            lp_file_system_flags: *mut u32,
+            lp_file_system_name_buffer: *mut u16,
+            n_file_system_name_size: u32,
+        ) -> i32;
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+        fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+        fn GetProcessTimes(
+            h_process: isize,
+            lp_creation_time: *mut FileTime,
+            lp_exit_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            h_key: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegEnumKeyExW(
+            h_key: isize,
+            dw_index: u32,
+            lp_name: *mut u16,
+            lpcch_name: *mut u32,
+            lp_reserved: *mut u32,
+            lp_class: *mut u16,
+            lpcch_class: *mut u32,
+            lpft_last_write_time: *mut FileTime,
+        ) -> i32;
+        fn RegQueryValueExW(
+            h_key: isize,
+            lp_value_name: *const u16,
+            lp_reserved: *mut u32,
+            lp_type: *mut u32,
+            lp_data: *mut u8,
+            lpcb_data: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(h_key: isize) -> i32;
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetIfTable(p_if_table: *mut u8, pdw_size: *mut u32, b_order: i32) -> u32;
+    }
+
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+    const KEY_READ: u32 = 0x0002_0019;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const REG_BINARY: u32 = 3;
+    const REG_DWORD: u32 = 4;
+    const REG_QWORD: u32 = 11;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    fn wide_null(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn from_wide_null(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len]).trim().to_string()
+    }
+
+    fn reg_read_string(h_key: isize, value_name: &str) -> Option<String> {
+        let name_w = wide_null(value_name);
+        let mut reg_type: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let status = unsafe {
+            RegQueryValueExW(
+                h_key,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                std::ptr::null_mut(),
+                &mut byte_len,
+            )
+        };
+        if status != 0 || byte_len < 2 || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+        let mut out_len = (buf.len() * 2) as u32;
+        let status2 = unsafe {
+            RegQueryValueExW(
+                h_key,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr().cast::<u8>(),
+                &mut out_len,
+            )
+        };
+        if status2 != 0 {
+            return None;
+        }
+        let s = from_wide_null(&buf);
+        (!s.is_empty()).then_some(s)
+    }
+
+    fn reg_read_vram_bytes(h_key: isize, value_name: &str) -> Option<u64> {
+        let name_w = wide_null(value_name);
+        let mut reg_type: u32 = 0;
+        let mut buf = [0u8; 16];
+        let mut byte_len = buf.len() as u32;
+        let status = unsafe {
+            RegQueryValueExW(
+                h_key,
+                name_w.as_ptr(),
+                std::ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr(),
+                &mut byte_len,
+            )
+        };
+        if status != 0 || byte_len == 0 {
+            return None;
+        }
+        let val = match reg_type {
+            REG_QWORD if byte_len >= 8 => u64::from_le_bytes(buf[..8].try_into().ok()?),
+            REG_DWORD if byte_len >= 4 => u32::from_le_bytes(buf[..4].try_into().ok()?) as u64,
+            REG_BINARY if byte_len >= 8 => u64::from_le_bytes(buf[..8].try_into().ok()?),
+            REG_BINARY if byte_len >= 4 => u32::from_le_bytes(buf[..4].try_into().ok()?) as u64,
+            _ => return None,
+        };
+        (val > 0).then_some(val)
+    }
+
+    fn read_static_cpu_name() -> Option<String> {
+        let subkey = wide_null(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+        let mut h_key: isize = 0;
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut h_key) }
+            != 0
+        {
+            return None;
+        }
+        let name = reg_read_string(h_key, "ProcessorNameString");
+        unsafe { RegCloseKey(h_key) };
+        name
+    }
+
+    fn read_static_registry_gpus() -> Vec<RawWindowsGpu> {
+        let base =
+            wide_null(r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+        let mut h_class: isize = 0;
+        if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, base.as_ptr(), 0, KEY_READ, &mut h_class) }
+            != 0
+        {
+            return Vec::new();
+        }
+        let mut gpus = Vec::new();
+        let mut idx: u32 = 0;
+        loop {
+            let mut name_buf = [0u16; 64];
+            let mut name_len = name_buf.len() as u32;
+            let status = unsafe {
+                RegEnumKeyExW(
+                    h_class,
+                    idx,
+                    name_buf.as_mut_ptr(),
+                    &mut name_len,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if status != 0 {
+                break;
+            }
+            idx += 1;
+            let sub_name = from_wide_null(&name_buf[..name_len as usize]);
+            if !sub_name.starts_with('0') {
+                continue;
+            }
+            let sub_w = wide_null(&sub_name);
+            let mut h_sub: isize = 0;
+            if unsafe { RegOpenKeyExW(h_class, sub_w.as_ptr(), 0, KEY_READ, &mut h_sub) } != 0 {
+                continue;
+            }
+            if let Some(desc) = reg_read_string(h_sub, "DriverDesc") {
+                let vram_bytes = reg_read_vram_bytes(h_sub, "HardwareInformation.qwMemorySize")
+                    .or_else(|| reg_read_vram_bytes(h_sub, "HardwareInformation.MemorySize"));
+                let vendor = reg_read_string(h_sub, "ProviderName");
+                let driver_version = reg_read_string(h_sub, "DriverVersion");
+                gpus.push(RawWindowsGpu {
+                    name: desc,
+                    vendor,
+                    vram_bytes,
+                    adapter_ram_bytes: None,
+                    driver_version,
+                });
+            }
+            unsafe { RegCloseKey(h_sub) };
+        }
+        unsafe { RegCloseKey(h_class) };
+        gpus
+    }
+
+    fn cached_static_hardware() -> &'static (Option<String>, Vec<RawWindowsGpu>) {
+        static HW: OnceLock<(Option<String>, Vec<RawWindowsGpu>)> = OnceLock::new();
+        HW.get_or_init(|| (read_static_cpu_name(), read_static_registry_gpus()))
+    }
+
+    pub fn enumerate_process_names() -> Option<Vec<String>> {
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return None;
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+        let mut names = Vec::with_capacity(256);
+        if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+            loop {
+                let exe = from_wide_null(&entry.sz_exe_file);
+                if !exe.is_empty() {
+                    names.push(exe);
+                }
+                if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        Some(names)
+    }
+
+    fn read_top_processes() -> Vec<RawWindowsProcess> {
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return Vec::new();
+        }
+        let mut entry = ProcessEntry32W {
+            dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            th32_process_id: 0,
+            th32_default_heap_id: 0,
+            th32_module_id: 0,
+            cnt_threads: 0,
+            th32_parent_process_id: 0,
+            pc_pri_class_base: 0,
+            dw_flags: 0,
+            sz_exe_file: [0u16; 260],
+        };
+        let mut procs = Vec::with_capacity(256);
+        if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
+            loop {
+                let pid = entry.th32_process_id;
+                if pid > 4 {
+                    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                    if h != 0 {
+                        let mut pmc = ProcessMemoryCounters {
+                            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+                            ..Default::default()
+                        };
+                        let mem_ok = unsafe { K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb) } != 0;
+                        let mut creation = FileTime::default();
+                        let mut exit = FileTime::default();
+                        let mut kernel = FileTime::default();
+                        let mut user = FileTime::default();
+                        let cpu_ms = if unsafe {
+                            GetProcessTimes(h, &mut creation, &mut exit, &mut kernel, &mut user)
+                        } != 0
+                        {
+                            Some((kernel.to_u64().saturating_add(user.to_u64())) as f64 / 10_000.0)
+                        } else {
+                            None
+                        };
+                        unsafe { CloseHandle(h) };
+                        if mem_ok {
+                            let memory_mb = (pmc.working_set_size as u64 / (1024 * 1024)) as u32;
+                            if memory_mb > 0 {
+                                let raw_name = from_wide_null(&entry.sz_exe_file);
+                                let display = raw_name
+                                    .strip_suffix(".exe")
+                                    .or_else(|| raw_name.strip_suffix(".EXE"))
+                                    .unwrap_or(&raw_name)
+                                    .to_string();
+                                if !display.is_empty() {
+                                    procs.push(RawWindowsProcess {
+                                        pid: Some(pid),
+                                        name: display,
+                                        cpu_percent: 0.0,
+                                        cpu_ms,
+                                        memory_mb,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if unsafe { Process32NextW(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+        procs.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb));
+        procs.truncate(8);
+        procs
+    }
+
+    fn read_disks(system_drive: &str) -> Vec<RawWindowsDisk> {
+        let mut buf = vec![0u16; 512];
+        let len = unsafe { GetLogicalDriveStringsW(buf.len() as u32, buf.as_mut_ptr()) } as usize;
+        if len == 0 {
+            return Vec::new();
+        }
+        let slice = &buf[..len.min(buf.len())];
+        let mut disks = Vec::new();
+        for part in slice.split(|&c| c == 0) {
+            if part.is_empty() {
+                continue;
+            }
+            let mut root_w = part.to_vec();
+            root_w.push(0);
+            let drive_type = unsafe { GetDriveTypeW(root_w.as_ptr()) };
+            // 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED
+            if drive_type != 2 && drive_type != 3 {
+                continue;
+            }
+            let mut free_avail: u64 = 0;
+            let mut total: u64 = 0;
+            let mut total_free: u64 = 0;
+            let ok = unsafe {
+                GetDiskFreeSpaceExW(
+                    root_w.as_ptr(),
+                    &mut free_avail,
+                    &mut total,
+                    &mut total_free,
+                )
+            };
+            if ok == 0 || total == 0 {
+                continue;
+            }
+            let mut label_buf = [0u16; 128];
+            let label = if unsafe {
+                GetVolumeInformationW(
+                    root_w.as_ptr(),
+                    label_buf.as_mut_ptr(),
+                    label_buf.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            } != 0
+            {
+                let lbl = from_wide_null(&label_buf);
+                (!lbl.is_empty()).then_some(lbl)
+            } else {
+                None
+            };
+            let mount = String::from_utf16_lossy(part)
+                .trim_end_matches('\\')
+                .to_string();
+            let is_system = mount.eq_ignore_ascii_case(system_drive);
+            disks.push(RawWindowsDisk {
+                mount,
+                label,
+                total_bytes: total,
+                free_bytes: free_avail,
+                is_system,
+                removable: drive_type == 2,
+            });
+        }
+        disks
+    }
+
+    fn read_network_bytes() -> Option<(u64, u64)> {
+        let mut size: u32 = 0;
+        let _ = unsafe { GetIfTable(std::ptr::null_mut(), &mut size, 0) };
+        if size < 4 {
+            return None;
+        }
+        let mut words = vec![0u32; (size as usize).div_ceil(4) + 16];
+        let mut actual_size = (words.len() * 4) as u32;
+        let rc = unsafe { GetIfTable(words.as_mut_ptr().cast::<u8>(), &mut actual_size, 0) };
+        if rc != 0 {
+            return None;
+        }
+        let num_entries = words[0] as usize;
+        let row_size = std::mem::size_of::<MibIfRow>();
+        let raw_bytes =
+            unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), words.len() * 4) };
+        let mut rx: u64 = 0;
+        let mut tx: u64 = 0;
+        for idx in 0..num_entries {
+            let offset = 4 + idx * row_size;
+            if offset + row_size > raw_bytes.len() {
+                break;
+            }
+            let row = unsafe {
+                std::ptr::read_unaligned(raw_bytes.as_ptr().add(offset).cast::<MibIfRow>())
+            };
+            // Skip loopback (24) & tunnel (131), require connected/operational (>= 4)
+            if row.dw_type == 24 || row.dw_type == 131 || row.dw_oper_status < 4 {
+                continue;
+            }
+            rx = rx.saturating_add(row.dw_in_octets as u64);
+            tx = tx.saturating_add(row.dw_out_octets as u64);
+        }
+        Some((rx, tx))
+    }
+
+    #[cfg(test)]
+    pub fn assert_abi_sizes() {
+        assert_eq!(std::mem::size_of::<MemoryStatusEx>(), 64);
+        assert_eq!(std::mem::size_of::<SystemPowerStatus>(), 12);
+        assert_eq!(std::mem::size_of::<MibIfRow>(), 860);
+    }
+
+    pub fn collect_raw_telemetry() -> RawWindowsTelemetry {
+        let (cpu_name, gpus) = cached_static_hardware();
+        let system_drive = std::env::var("SystemDrive")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('\\').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "C:".to_string());
+
+        let mut mem = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            ..Default::default()
+        };
+        let (mem_total_kb, mem_free_kb, swap_total_mb, swap_used_mb) =
+            if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
+                let phys_total = mem.ull_total_phys;
+                let phys_avail = mem.ull_avail_phys;
+                let phys_used = phys_total.saturating_sub(phys_avail);
+                let pf_total = mem.ull_total_page_file.saturating_sub(phys_total);
+                let commit_used = mem
+                    .ull_total_page_file
+                    .saturating_sub(mem.ull_avail_page_file);
+                let pf_used = commit_used.saturating_sub(phys_used).min(pf_total);
+                (
+                    Some(phys_total / 1024),
+                    Some(phys_avail / 1024),
+                    Some(pf_total / (1024 * 1024)),
+                    Some(pf_used / (1024 * 1024)),
+                )
+            } else {
+                (None, None, None, None)
+            };
+
+        let mut power = SystemPowerStatus::default();
+        let (battery_percent, battery_status) = if unsafe { GetSystemPowerStatus(&mut power) } != 0
+        {
+            let no_battery = (power.battery_flag & 128) != 0;
+            if no_battery {
+                (None, None)
+            } else {
+                let pct = (power.battery_life_percent <= 100).then_some(power.battery_life_percent);
+                let status = match power.ac_line_status {
+                    1 => Some(2u16),
+                    0 => Some(1u16),
+                    _ => None,
+                };
+                (pct, status)
+            }
+        } else {
+            (None, None)
+        };
+
+        let disks = read_disks(&system_drive);
+        let primary_disk = disks.iter().find(|d| d.is_system).or_else(|| disks.first());
+        let (net_rx_bytes, net_tx_bytes) = match read_network_bytes() {
+            Some((rx, tx)) => (Some(rx), Some(tx)),
+            None => (None, None),
+        };
+        let top_processes = read_top_processes();
+
+        RawWindowsTelemetry {
+            cpu_name: cpu_name.clone(),
+            cpu_percent: None,
+            mem_total_kb,
+            mem_free_kb,
+            swap_total_mb,
+            swap_used_mb,
+            disk_mount: primary_disk.map(|d| d.mount.clone()).or(Some(system_drive)),
+            disk_total_bytes: primary_disk.map(|d| d.total_bytes),
+            disk_free_bytes: primary_disk.map(|d| d.free_bytes),
+            disks,
+            battery_percent,
+            battery_status,
+            net_rx_bytes,
+            net_tx_bytes,
+            gpus: gpus.clone(),
+            top_processes,
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1682,7 +2351,7 @@ pub(crate) fn parse_windows_telemetry_json_with_nvidia(
     )
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
     raw_json: &str,
@@ -1696,6 +2365,32 @@ pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
     process_probe_limited: bool,
 ) -> Option<SystemHealthSnapshot> {
     let parsed: RawWindowsTelemetry = serde_json::from_str(raw_json.trim()).ok()?;
+    Some(build_windows_snapshot_from_raw(
+        parsed,
+        nvidia_gpus,
+        fallback_gpu_usage_percent,
+        tracker,
+        now_secs,
+        collected_at,
+        cpu_cores,
+        running_creative_apps,
+        process_probe_limited,
+    ))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_windows_snapshot_from_raw(
+    parsed: RawWindowsTelemetry,
+    nvidia_gpus: Vec<GpuTelemetryEntry>,
+    fallback_gpu_usage_percent: Option<u8>,
+    tracker: Option<&mut WindowsTelemetryDeltaTracker>,
+    now_secs: f64,
+    collected_at: String,
+    cpu_cores: u32,
+    running_creative_apps: Vec<DetectedCreativeApp>,
+    process_probe_limited: bool,
+) -> SystemHealthSnapshot {
     let (gpu_architecture, mut gpus, mut primary_gpu) =
         merge_windows_gpus(parsed.gpus, nvidia_gpus);
     if let Some(usage) = fallback_gpu_usage_percent {
@@ -1858,7 +2553,7 @@ pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
     });
     top_processes.truncate(5);
 
-    Some(SystemHealthSnapshot {
+    SystemHealthSnapshot {
         platform: "windows".to_string(),
         collected_at,
         chip_name: parsed
@@ -1907,7 +2602,7 @@ pub(crate) fn parse_windows_telemetry_json_with_gpu_probes(
         top_processes,
         running_creative_apps,
         process_probe_limited,
-    })
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1917,128 +2612,24 @@ fn collect_windows_system_health(
     running_creative_apps: Vec<DetectedCreativeApp>,
     process_probe_limited: bool,
 ) -> Option<SystemHealthSnapshot> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const PS_TELEMETRY: &str = r#"
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$cpuName = [Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0', 'ProcessorNameString', $null)
-$cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -Property PercentProcessorTime
-$systemDrive = [Environment]::GetEnvironmentVariable('SystemDrive')
-if (-not $systemDrive) { $systemDrive = 'C:' }
-$disks = @()
-try {
-  foreach ($d in [IO.DriveInfo]::GetDrives()) {
-    if ($d.IsReady -and ($d.DriveType -eq 'Fixed' -or $d.DriveType -eq 'Removable') -and $d.TotalSize -gt 0) {
-      $m = $d.Name.TrimEnd('\')
-      $lbl = ''
-      try { $lbl = $d.VolumeLabel } catch { $lbl = '' }
-      $disks += @{
-        mount = $m
-        label = $lbl
-        total_bytes = [uint64]$d.TotalSize
-        free_bytes = [uint64]$d.AvailableFreeSpace
-        is_system = ($m.Equals($systemDrive, [StringComparison]::OrdinalIgnoreCase))
-        removable = ($d.DriveType -eq 'Removable')
-      }
+    // Seed initial GetSystemTimes baseline before the parallel GPU probe so even
+    // the very first cold telemetry call produces an immediate, real CPU reading.
+    let needs_seed = windows_delta_tracker()
+        .lock()
+        .ok()
+        .map(|g| g.prev_cpu_times.is_none())
+        .unwrap_or(false);
+    if needs_seed {
+        if let Some((idle, kernel, user)) = read_windows_system_times() {
+            if let Ok(mut g) = windows_delta_tracker().lock() {
+                let _ = g.sample_cpu_percent(idle, kernel, user);
+            }
+        }
     }
-  }
-} catch {}
-$disk = if ($systemDrive) { try { [IO.DriveInfo]::new($systemDrive + '\') } catch {} }
-$memory = try {
-  Add-Type -AssemblyName Microsoft.VisualBasic
-  [Microsoft.VisualBasic.Devices.ComputerInfo]::new()
-} catch {}
-$power = try {
-  Add-Type -AssemblyName System.Windows.Forms
-  [Windows.Forms.SystemInformation]::PowerStatus
-} catch {}
-$hasBattery = $power -and -not ($power.BatteryChargeStatus -band [Windows.Forms.BatteryChargeStatus]::NoSystemBattery)
-$pf = Get-CimInstance Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage
-$gpus = @()
-Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' | ForEach-Object {
-  $desc = if ($_.DriverDesc) { $_.DriverDesc.Trim() } else { '' }
-  if ($desc) {
-    $rawMem = $_.'HardwareInformation.qwMemorySize'
-    if ($null -eq $rawMem) { $rawMem = $_.'HardwareInformation.MemorySize' }
-    $bytes = $null
-    if ($null -ne $rawMem) {
-      if ($rawMem -is [byte[]]) {
-        if ($rawMem.Length -ge 8) { $bytes = [BitConverter]::ToUInt64($rawMem, 0) }
-        elseif ($rawMem.Length -ge 4) { $bytes = [uint64][BitConverter]::ToUInt32($rawMem, 0) }
-      } else {
-        try { $bytes = [uint64]$rawMem } catch { $bytes = $null }
-      }
-      if ($bytes -eq 0) { $bytes = $null }
-    }
-    $gpus += @{
-      name = $desc
-      vendor = $_.ProviderName
-      vram_bytes = $bytes
-      adapter_ram_bytes = $null
-      driver_version = $_.DriverVersion
-    }
-  }
-}
-if ($gpus.Count -eq 0) {
-  $gpus = @(Get-CimInstance Win32_VideoController -Property Name,AdapterCompatibility,AdapterRAM,DriverVersion | ForEach-Object {
-    $n = if ($_.Name) { $_.Name.Trim() } else { '' }
-    if ($n) {
-      @{
-        name = $n
-        vendor = $_.AdapterCompatibility
-        vram_bytes = $null
-        adapter_ram_bytes = if ($null -ne $_.AdapterRAM) { [uint64]$_.AdapterRAM } else { $null }
-        driver_version = $_.DriverVersion
-      }
-    }
-  })
-}
-$netRx = [uint64]0
-$netTx = [uint64]0
-try {
-  foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-    if ($nic.OperationalStatus -eq 'Up' -and $nic.NetworkInterfaceType -ne 'Loopback' -and $nic.NetworkInterfaceType -ne 'Tunnel') {
-      $stats = $nic.GetIPv4Statistics()
-      if ($stats) {
-        $netRx += [uint64]$stats.BytesReceived
-        $netTx += [uint64]$stats.BytesSent
-      }
-    }
-  }
-} catch {}
-$procs = @(Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 | ForEach-Object {
-  $cpuMs = $null
-  try { $cpuMs = [double]$_.TotalProcessorTime.TotalMilliseconds } catch { $cpuMs = $null }
-  @{ pid = [uint32]$_.Id; name = $_.ProcessName; cpu_percent = 0; cpu_ms = $cpuMs; memory_mb = [int]([math]::Round($_.WorkingSet64 / 1MB)) }
-})
-$out = @{
-  cpu_name = $cpuName
-  cpu_percent = if ($cpu -and $null -ne $cpu.PercentProcessorTime) { [double]$cpu.PercentProcessorTime } else { $null }
-  mem_total_kb = if ($memory) { [uint64]($memory.TotalPhysicalMemory / 1KB) } else { $null }
-  mem_free_kb = if ($memory) { [uint64]($memory.AvailablePhysicalMemory / 1KB) } else { $null }
-  swap_total_mb = if ($pf) { [uint64](($pf | Measure-Object AllocatedBaseSize -Sum).Sum) } else { $null }
-  swap_used_mb = if ($pf) { [uint64](($pf | Measure-Object CurrentUsage -Sum).Sum) } else { $null }
-  disk_mount = $systemDrive
-  disk_total_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.TotalSize } else { $null }
-  disk_free_bytes = if ($disk -and $disk.IsReady) { [uint64]$disk.AvailableFreeSpace } else { $null }
-  disks = $disks
-  battery_percent = if ($hasBattery -and $power.BatteryLifePercent -ge 0 -and $power.BatteryLifePercent -le 1) {
-    [int]($power.BatteryLifePercent * 100)
-  } else { $null }
-  battery_status = if ($hasBattery -and $power.PowerLineStatus -eq 'Online') { 2 }
-    elseif ($hasBattery -and $power.PowerLineStatus -eq 'Offline') { 1 } else { $null }
-  net_rx_bytes = $netRx
-  net_tx_bytes = $netTx
-  gpus = $gpus
-  top_processes = $procs
-}
-$out | ConvertTo-Json -Compress -Depth 4
-"#;
-    // Probe nvidia-smi in parallel with CIM/Registry so discrete NVIDIA GPU load,
-    // 64-bit VRAM and temperature add zero extra wall-clock latency. Only when
-    // nvidia-smi returns no GPUs (AMD/Intel systems) do we probe Windows GPU Engine counters.
-    let (ps_out, (nvidia_gpus, fallback_gpu_usage)) = std::thread::scope(|s| {
+
+    // Collect all OS metrics via pure Win32 FFI (<10 ms, zero PowerShell/WMI)
+    // in parallel with discrete GPU probing (nvidia-smi ~50-90 ms).
+    let (raw, (nvidia_gpus, fallback_gpu_usage)) = std::thread::scope(|s| {
         let gpu_handle = s.spawn(|| {
             let nv = probe_nvidia_smi_windows();
             if !nv.is_empty() {
@@ -2047,19 +2638,11 @@ $out | ConvertTo-Json -Compress -Depth 4
                 (Vec::new(), probe_windows_non_nvidia_gpu_usage())
             }
         });
-        let ps = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", PS_TELEMETRY])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok();
+        let raw = win_native::collect_raw_telemetry();
         let gpu = gpu_handle.join().unwrap_or((Vec::new(), None));
-        (ps, gpu)
+        (raw, gpu)
     });
-    let out = ps_out?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+
     let now_secs = windows_monotonic_secs();
     let mut guard = windows_delta_tracker().lock().ok();
     let win32_cpu_pct = read_windows_system_times().and_then(|(idle, kernel, user)| {
@@ -2067,8 +2650,8 @@ $out | ConvertTo-Json -Compress -Depth 4
             .as_deref_mut()
             .and_then(|t| t.sample_cpu_percent(idle, kernel, user))
     });
-    let mut snap = parse_windows_telemetry_json_with_gpu_probes(
-        &text,
+    let mut snap = build_windows_snapshot_from_raw(
+        raw,
         nvidia_gpus,
         fallback_gpu_usage,
         guard.as_deref_mut(),
@@ -2077,7 +2660,7 @@ $out | ConvertTo-Json -Compress -Depth 4
         cpu_cores,
         running_creative_apps,
         process_probe_limited,
-    )?;
+    );
     if let Some(pct) = win32_cpu_pct {
         snap.cpu_usage_percent = Some(pct);
     }
@@ -2713,5 +3296,16 @@ Filesystem 1024-blocks Used Available Capacity Mounted on
         assert_eq!(mac_vols[1].mount, "/Volumes/Samsung T7");
         assert_eq!(mac_vols[1].label.as_deref(), Some("Samsung T7"));
         assert!(mac_vols[1].removable);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_native_ffi_telemetry_abi_and_live_sample_work() {
+        win_native::assert_abi_sizes();
+        let snap = collect_system_health();
+        assert_eq!(snap.platform, "windows");
+        assert!(snap.memory_total_bytes.unwrap_or(0) > 0);
+        assert!(!snap.disks.is_empty());
+        assert!(snap.chip_name.is_some());
     }
 }
