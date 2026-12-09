@@ -1,117 +1,158 @@
-# 创作工具箱 v2 · Windows 端开发、实机优化与发布移交文档
+# 创作工具箱 v2 · Windows 端全面实机测试、体验打磨与公测前优化移交文档
 
-> **目标环境**：Windows 11 桌面/开发主机（9950X3D + RTX 5090）  
-> **工作目录**：`<repo>/v2`（切勿修改 `v2/` 以外的旧版 Python v0.10 历史文件）  
-> **当前基线**：macOS 端 122 项 Rust 默认测试 + 7 组 C++17 测试 + 5 项 Node 测试 + 前端分包构建已全部通过；Windows 端 CMD 弹窗已彻底根治、多硬盘分区监测与 Win32 `GetSystemTimes` 精准 CPU 采样、闲时自动保存持久化与落盘核验桥接、`Ctrl+K` 设计师即时计算器以及未安装本地字体真字形实时预览均已合入 `main`。
-
----
-
-## 1. Windows 端产品边界与硬性约束（必读）
-
-1. **明确排除切号工具**：
-   - Windows 版**不包含** `CC Switch`、`Cockpit Tools` 等切号功能。
-   - 已在以下位置按 `target_os = "windows"` / `platform === "windows"` 落地排除逻辑，后续迭代请保持一致：
-     - `v2/crates/core-system/src/telemetry.rs`（`CREATIVE_SIGNATURES` 排除切号进程）
-     - `v2/crates/core-launcher/src/discovery.rs`（`detect_linked_tools()` 返回空）
-     - `v2/apps/desktop/src-tauri/src/commands.rs`（`is_excluded_external_tool()` 过滤并拒绝 `cc-switch`、`cockpit-tools`）
-     - `v2/apps/desktop/src/features/timezone/TimezoneLauncherView.tsx`（隐藏「工具联动」行）
-2. **不做状态栏常驻数值工具**：保持 `setup_minimal_tray` 极简图标托盘（打开主窗口 / 切换 AI 悬浮窗 / 切换设备 HUD / 退出），不加托盘后台轮询。
-3. **跨平台打包配置已解耦**：
-   - `v2/apps/desktop/src-tauri/tauri.conf.json` 仅打包跨平台资源（`docs/`、`plugins/`、`registry/`），**不依赖 macOS `.aip` 插件**，Windows 克隆后可直接 `tauri build`。
-4. **许可证与离线构建**：遵循 **MIT** 许可；尽量复用 `v2/Cargo.lock` 已锁定依赖，不引入 GPL/AGPL 依赖。
+> **同步基线**：`origin/main` @ `a7b2f2f`（GitHub Actions `macos-latest` + `windows-latest` 连续三连全绿：`#47871763166` / `#47874398743` / `#47965703642`）  
+> **工作目录**：`<repo>/v2`（严禁修改 `v2/` 以外的旧版 Python v0.10 历史文件）  
+> **本轮目标**：在面向外部真实用户发放 Windows 公测安装包前，由 Windows 端 Agent 完成 **全功能真机回归 → Windows 原生体验精修 → 边界与异常加固 → 打包实测与公测交付报告**。
 
 ---
 
-## 2. Windows 开发环境准备与一键基线检查
-
-必备工具：
-- Rust (`rustup`, `x86_64-pc-windows-msvc` + Visual Studio C++ Build Tools)
-- Node.js 22+ 与 pnpm 9/10 (`corepack enable`)
-- WebView2 Runtime（Windows 11 默认自带）
-
-克隆仓库并验证基线：
+## 0. 快速同步与基线确认
 
 ```powershell
-git clone https://github.com/Muamu925/creative-toolbox.git
-cd creative-toolbox/v2
+git fetch origin
+git checkout main
+git pull --ff-only origin main
+cd v2
 
-# 安装前端依赖
+# 1. 安装/同步前端依赖
 pnpm install
 
-# Rust 编译、严格零警告 Clippy 与全量单测
+# 2. 编译与零警告检查（与 CI 完全一致）
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --lib --bins -- -D warnings
 cargo test --workspace --locked
 
-# 前端 TypeScript 检查、分包构建与插件清单验证
+# 3. 前端类型检查、构建、插件清单与全部 Node 单元测试
 pnpm --dir apps/desktop typecheck
 pnpm --dir apps/desktop build
 node scripts/validate-plugins.mjs
+node --test scripts/release-pack.test.mjs scripts/designer-calc.test.mjs scripts/layout-grid.test.mjs
 
-# 启动桌面开发模式（使用独立数据目录避免污染）
-$env:CT_V2_DATA_DIR = "$env:TEMP\ct-v2-dev"
+# 4. 使用独立数据目录启动开发版进行真机调试
+$env:CT_V2_DATA_DIR = "$env:TEMP\ct-v2-win-qa"
 pnpm dev
 ```
 
 ---
 
-## 3. Windows 端重点实机验收与优化清单
+## 1. Windows 端硬性产品边界与工程红线（必守）
 
-以下是已在 macOS 上完成结构与解析器单测、但**必须在真机 Windows 11 上实测与调优**的核心链路：
+1. **严禁出现切号工具**：Windows 端不包含 `CC Switch`、`Cockpit Tools` 及「环境启动 → 工具联动」区域（保持 `telemetry.rs`、`discovery.rs`、`commands.rs`、`TimezoneLauncherView.tsx` 中的过滤逻辑完整）。
+2. **极简托盘定位**：保留 `setup_minimal_tray`（打开主窗口 / 切换 AI 悬浮窗 / 切换设备监测 HUD / 退出），不做状态栏常驻轮询数值工具。
+3. **零黑窗弹窗（Zero Console Flash）**：所有后台或交互触发的 `std::process::Command` / `tokio::process::Command` 在 Windows 端必须设置 `.creation_flags(0x0800_0000)`（`CREATE_NO_WINDOW`）。
+4. **许可证与离线构建**：遵循 MIT 许可；尽量不引入新 Rust 依赖以保持 `Cargo.lock` 离线兼容；严禁将个人服务器 IP 或本机绝对路径写入仓库。
+5. **分支与提交规范**：建议在独立分支（如 `codex/v2-windows-beta-polish`）上开发并跑通全部校验，提交清晰的 QA 报告与修复 PR / 推送记录。
 
-### P0｜核心系统调用实机验证与调优
-1. **硬件监测与独立 CPU / GPU / 多硬盘分离采集**（`v2/crates/core-system/src/telemetry.rs`、`WorkbenchPage.tsx`）：
-   - 已实现：单次隐藏 PowerShell（`CREATE_NO_WINDOW`，并彻底补齐后台 `tasklist` / CLI 插件 / Hook 子进程无黑窗标志，杜绝 CMD 弹窗）查询 + `[IO.DriveInfo]::GetDrives()` **全部固定盘与外置盘枚举**（同时展示总剩余空间与每块盘独立容量条，如 `系统 (C:)`、`软件 (D:)`）+ Win32 `GetSystemTimes` 差分精准 CPU 采样 + 注册表 64 位 `HardwareInformation.qwMemorySize`（规避 4 GB 截断）+ 网卡收发字节差分（实时 ↑/↓ 网速）+ 进程 `TotalProcessorTime` 差分（真实 Top 5 进程 CPU%），并通过 `std::thread::scope` 与 `nvidia-smi` **并行采集**独立显卡实时负载、已用/总显存与温度（无 NVIDIA 时自动回退 Windows GPU Engine 计数器）。
-   - 已实现双显卡拓扑识别：在 `9950X3D 核显 + RTX 5090 独显` 环境下自动标记 `gpu_architecture = "hybrid"`、过滤虚拟显示器驱动（Microsoft Basic / Parsec / Oray 等），并将独立显卡锁定为 `primary_gpu`，在工作台与悬浮 HUD 中与 CPU / 系统内存独立展示。
-   - 实机验收点：确认全程无 CMD 弹窗闪烁；确认工作台完整展示 C 盘/D 盘等多硬盘卡片、非 0 实时 CPU 占用、RTX 5090 完整 32 GB 显存、实时 GPU 负载与温度、网速与进程 CPU%。
-2. **原生 Rust 闲时自动保存守护引擎与落盘核验桥接**（`v2/crates/core-autosave/src/idle_engine.rs`、`lib.rs`、`AutosaveGuardView.tsx`）：
-   - 已实现：内置跨平台原生闲时自动保存守护（Windows 端零依赖调用 `user32` / `kernel32` FFI：`GetLastInputInfo`、`GetForegroundWindow`、`GetAsyncKeyState` 防抢笔检测与 `SendInput` 发送 `Ctrl+S`），事件记录持久化至 `autosave-idle-events.json`；命中已知磁盘路径的保存请求自动写入 `bridges/idle-document-history.json`（L1）并启动 24 秒 `mtime` 稳定核验升级至 L2，无缝接入严格重开核验列表。
-   - 实机验收点：开启闲时守护（先「仅观察」→「仅提醒」→「自动保存」），验证重启后事件历史不丢失、停笔 3 秒触发一次且挂机不重复触发。
-3. **桌面快捷方式一键创建与 NSIS 中文安装向导**（`v2/crates/core-system/src/shortcut.rs`、`tauri.conf.json`）：
-   - 已实现：新增 `get_desktop_shortcut_status` / `create_desktop_shortcut` / `remove_desktop_shortcut` 三个 Tauri 命令，并在工作台顶部与「系统维护 → 桌面快捷方式」提供一键「添加到桌面 / 重新生成 / 移除」入口。
-   - Windows 端使用 `[Environment]::GetFolderPath('Desktop')` 自动兼容 OneDrive 重定向桌面路径，通过环境变量传参给 `WScript.Shell` 生成 `创作工具箱 v2.lnk`（无命令注入、中文路径安全）。
-   - `tauri.conf.json` 已补充 `bundle.windows.nsis`（`installMode: "currentUser"`, `languages: ["SimpChinese", "English"]`）。
-   - 实机验收点：验证工作台「添加到桌面」一键生成 `.lnk`、双击正常拉起、点击「移除」正常清理，以及 OneDrive 桌面路径兼容性。
-4. **Windows 高 DPI 屏幕吸管、一步截屏 OCR 与全局热键**（`core-toolkit/src/color.rs`、`ocr.rs`、`src-tauri/src/lib.rs`）：
-   - 已升级：Windows 取色改为高 DPI 全屏像素吸管悬浮层（实时预览 HEX/RGB，左键采样、右键/Esc 取消，失败自动回退系统调色板）；Windows OCR 支持自动唤起 `ms-screenclip:` 并监听剪贴板序列号实现一步框选识别；后台通过 Win32 `RegisterHotKey` 注册全局热键 `Ctrl+Alt+J`（悬浮 AI 助手）与 `Ctrl+Alt+H`（设备监测 HUD）。
-   - 实机验收点：在 150%/200% 缩放屏下实测屏幕吸管像素精准对齐、`ms-screenclip:` 一步框选中文 OCR、全屏软件下 `Ctrl+Alt+J/H` 呼出悬浮窗，以及扩展市场一键安装 `OxiPNG` / `FFmpeg GIF` 官方模板插件。
-5. **安全储存清理与回收站往返**（`v2/crates/core-cleaner/src/lib.rs`）：
-   - 实测 `WINDOWS_CLEANER_RULES`（Adobe Media Cache / App Caches / Figma / 剪映 / `AppData\Local\Temp` / npm & pnpm cache）扫描准确率。
-   - 用临时测试文件验证 `Microsoft.VisualBasic.FileIO.FileSystem` 移入 Windows 回收站及「回收站还原」完整闭环，确保中文路径、空格路径与长路径正常且不闪烁终端黑窗。
-3. **离线 WinRT OCR 与剪贴板截图识字**（`v2/crates/core-toolkit/src/ocr.rs`）：
-   - 实测 `Windows.Media.Ocr.OcrEngine` 对中文 + 英文混排图片及 `Win+Shift+S` 剪贴板截图的识别效果与错误提示（检查未安装中文 OCR 语言包时的友好引导）。
-   - 如需一步框选截屏，可在 Windows 端补充轻量化透明选区或调用 `ms-screenclip:` 后监听剪贴板位图更新。
-4. **防休眠守护、端口治理与 Winget**（`v2/apps/desktop/src-tauri/src/commands.rs`、`v2/crates/core-toolkit/src/maintenance.rs`）：
-   - 实测 `SetThreadExecutionState(0x80000003)` 开关切换、异常关闭主进程后子进程自动退出（`powercfg /requests` 核验释放）。
-   - 实测中文系统 Windows 下 `netstat -ano -p TCP`（确认 `LISTENING` / 本地化输出兼容性）、`tasklist /FO CSV /NH` 编码（GBK/UTF-8 兼容）与 `winget upgrade` 表格解析。
-   - 实测 `System.Windows.Forms.ColorDialog` 在高 DPI（150%/200%）下的显示与置顶体验。
+---
 
-### P1｜Windows 桌面视觉与窗口体验打磨
-5. **标题栏与窗口装饰**（`v2/apps/desktop/src-tauri/tauri.conf.json`、`TopBar.tsx`）：
-   - 当前 `tauri.conf.json` 使用 macOS `titleBarStyle: "Overlay"`；在 Windows 11 上请检查窗口拖动区、最小化/最大化/关闭按钮及 Mica/Acrylic 背景效果，必要时新增 `tauri.windows.conf.json` 覆盖窗口样式。
-6. **独立悬浮窗（AI 悬浮窗 & 设备监测 HUD）**：
-   - 验证 Windows 11 多显示器、高分屏缩放与全屏软件下的置顶、拖动与失焦行为（确保设备 HUD 不抢焦点）。
-7. **确认切号工具已彻底不可见**：
-   - 检查「外部工具」页、「环境启动」页与命令面板（`Ctrl+K`），确认不出现 `CC Switch`、`Cockpit Tools` 及「工具联动」选项。
+## 2. 本轮新增与亟需真机重点验收清单（基于 `022a546` → `a7b2f2f`）
 
-### P2｜Windows 安装包打包与双平台在线更新联调
-8. **构建 NSIS 安装包并合入双平台 `latest.json`**：
-   ```powershell
-   # 1. 构建 Windows x64 NSIS 安装包
-   pnpm --dir apps/desktop tauri build --bundles nsis
+以下 8 大模块均已合入 `main` 并通过 CI 编译和单测，**必须全部在真机 Windows 11 上实测，并将每项结果记录进 QA 报告**：
 
-   # 2. 下载当前 GitHub Release 的 latest.json（保留已有 darwin-aarch64 条目）
-   #    并将 Windows NSIS 安装包合并进同一份双平台 latest.json：
-   $nsisExe = Get-ChildItem -Path "target\release\bundle\nsis" -Filter "*-setup.exe" | Select-Object -First 1
-   node scripts/release-pack.mjs `
-     --platform windows-x86_64 `
-     --set-version 2.0.0 `
-     --artifact "$($nsisExe.FullName)" `
-     --merge-manifest "path\to\macos-latest.json" `
-     --out-dir "target\release\bundle\updater"
-   ```
-9. **在线更新端到端实测**：
-   - 将 `Cargo.toml` / `tauri.conf.json` 临时改为 `1.9.9`，启动客户端指向本地或 `https://github.com/Muamu925/creative-toolbox/releases/latest/download/latest.json`（及备用源 `https://toolbox.nichuan.shop/updates/latest.json`），验证：
-     - 自动识别 `windows-x86_64` 与 `nsis_exe`
-     - SHA-256 流式下载校验
-     - 点击「启动新版安装程序」后暂存目录保留（`work.keep()` / `ready.dir.keep()`）、脱离进程拉起安装器并退出旧版客户端。
-   - 上传 `creative-toolbox-v2_2.0.0_windows-x86_64-setup.exe` 与合并后的 `latest.json` 更新 GitHub Release `v2.0.0` 及宝塔备用源。
+### P0-1｜彻底验证「零 CMD 弹窗」与高频后台轮询静默性
+- **涉及代码**：`v2/crates/core-system/src/telemetry.rs`（`run_stdout`）、`v2/crates/core-runtime/src/process.rs`、`v2/crates/core-launcher/src/runner.rs`、`core-toolkit/`、`core-cleaner/`、`core-system/src/shortcut.rs`。
+- **实测方法**：
+  1. 同时开启「工作台主界面 + 桌面设备监测 HUD（每 3s 刷新）+ 防休眠守护」，连续观察 **3–5 分钟**。
+  2. 依次点击：工作台手动刷新、桌面快捷方式创建/移除、安全储存清理（移入回收站）、屏幕取色器、截屏 OCR、监听端口刷新、运行内置/外部 CLI 插件（如 `OxiPNG` / `FFmpeg`）。
+- **验收标准**：全程 **0 次 CMD / PowerShell 黑框闪烁**，任务栏无一闪而过的终端图标，不抢占前台焦点。
+
+### P0-2｜硬件监测：多硬盘分区 + Win32 `GetSystemTimes` 精准 CPU + 双显卡拓扑
+- **涉及代码**：`v2/crates/core-system/src/telemetry.rs`、`v2/apps/desktop/src/pages/WorkbenchPage.tsx`、`FloatingTelemetryHud.tsx`。
+- **实测重点**：
+  1. **多硬盘显示**：确认 `C:`、`D:`（及外接 U 盘/移动硬盘）均出现在「全部硬盘与分区」卡片区，容量与可用空间和资源管理器一致；顶部总存储卡片在多盘时正确显示「全部磁盘 (N)」汇总。
+  2. **实时 CPU 占用**：此前实机截图出现 CPU `0%`，现已改用 Win32 `GetSystemTimes` 差分采样。验证连续 2 次以上采样后在轻载与高载（打开软件/跑渲染）下 CPU% 实时跳动且与任务管理器接近。
+  3. **独立 GPU / 显存 / 网速 / 进程 CPU%**：确认 `9950X3D 核显 + RTX 5090 独显` 识别为 `hybrid` 并锁定 RTX 5090（32 GB 完整显存，无 4 GB 截断）、实时 GPU 负载与温度、上下行网速、Top 5 进程真实 CPU%，且单次完整采样耗时保持在 ~600 ms 以内。
+  4. **无独显 / AMD 独显兼容性评估**：检查非 NVIDIA 环境下的 `probe_windows_non_nvidia_gpu_usage()` 耗时与容错，确保不会拖慢首屏加载。
+
+### P0-3｜原生 Rust「闲时无感自动保存守护」与落盘核验闭环
+- **涉及代码**：`v2/crates/core-autosave/src/idle_engine.rs`、`v2/crates/core-autosave/src/lib.rs`、`v2/apps/desktop/src-tauri/src/commands.rs`、`AutosaveGuardView.tsx`。
+- **实测重点**：
+  1. **默认安全态**：首次打开为关闭 +「仅观察」模式，后台 0 线程占用。
+  2. **三档模式演练**：在真实 Adobe Photoshop / Illustrator 及记事本/VS Code 测试窗口依次验证「仅观察」→「仅提醒」→「自动保存」。
+  3. **防抢笔与防误触**：按住鼠标左键拖拽或按住 `Shift/Ctrl/Alt` 时绝不触发；停笔达到阈值（如 3s）仅触发 1 次；持续挂机不重复狂发 `Ctrl+S`；遇到「另存为/导出」弹窗或「未标题/Untitled」草稿自动跳过。
+  4. **重启持久化与 L1→L2 核验**：触发若干事件后重启客户端，确认 `autosave-idle-events.json` 历史与累计次数完整保留；若窗口标题含真实文件路径，核验 `L1 (Requested)` → 24s `mtime` 稳定 → `L2 (Updated)` 以及严格 `mtime` 重开核验（修改文件后能拒绝旧核验）。
+  5. **UIPI 权限边界（Windows 特有）**：若 Photoshop / Illustrator 以管理员身份运行而工具箱以普通用户运行，`SendInput` 会被 Windows UIPI 拦截——验证错误提示是否清晰可读，必要时优化提示文案。
+
+### P0-4｜高 DPI 屏幕像素吸管 & 一步框选 WinRT OCR
+- **涉及代码**：`v2/crates/core-toolkit/src/color.rs`、`v2/crates/core-toolkit/src/ocr.rs`。
+- **实测重点**：
+  1. **高 DPI 与多显示器吸管**：在 125% / 150% / 200% 缩放及双屏（含副屏在主屏左侧/上方即负坐标场景）下测试屏幕吸管：确认全屏遮罩覆盖全部显示器（`SystemInformation.VirtualScreen`）、鼠标坐标与采样像素 1:1 对准无偏移、右键/Esc 正常退出且不留残影。
+  2. **一步框选 OCR**：点击「截屏识字」确认能自动唤起 `ms-screenclip:` 选区工具，框选中文 + 英文混排文字后无需二次粘贴即完成 WinRT 离线识别；确认未安装中文 OCR 语言包时提示用户可操作的安装指引，而非生硬报错。
+
+### P0-5｜桌面快捷方式、全局热键与悬浮窗体验
+- **涉及代码**：`v2/crates/core-system/src/shortcut.rs`、`v2/apps/desktop/src-tauri/src/lib.rs`。
+- **实测重点**：
+  1. **桌面快捷方式**：在工作台与系统维护页测试一键「添加到桌面 / 重新生成 / 移除」，验证普通桌面路径、OneDrive 重定向桌面与中文用户名路径均可正常生成 `.lnk` 并双击拉起。
+  2. **全局热键**：在其他全屏/最大化创作软件（Photoshop / 浏览器 / 剪映）处于前台时测试 `Ctrl+Alt+J`（AI 悬浮窗）与 `Ctrl+Alt+H`（设备监测 HUD），核验显隐、置顶、拖动与不抢焦点行为；若热键被其他软件占用时静默降级不崩溃。
+
+### P0-6｜`Ctrl+K` 设计师即时计算器 + 版面网格系统分割计算器 + AI 网格知识库
+- **涉及代码**：`designerCalc.ts`、`CommandPalette.tsx`、`layoutGrid.ts`、`LayoutGridCalculator.tsx`、`v2/docs/grid-systems/*.md`、`core-assistant/src/lib.rs`。
+- **实测重点**：
+  1. **`Ctrl+K` 即时计算**：依次输入 `A4 @300`、`#007AFF`、`#007AFF #FFFFFF`、`3:4 1200`、`24px rem`、`grid 1440 12 24 80`，回车确认结果正确复制到 Windows 剪贴板；依次测试 6 项快捷效率动作。
+  2. **版面网格计算器（「设计辅助 → 效率百宝箱 → 版面网格」）**：
+     - 切换 11 套预设、5 套经典边距法则（范德格拉夫 9 等分 / 12 等分 / 瑞士非对称 / 中文胶装 / 等边距）、瑞士基线对齐开关、3+4 复合网格与黄金分割叠加。
+     - **重点检查 Windows WebView2 文件导出**：测试点击「导出 Illustrator `.jsx` 脚本」与「导出矢量 `.svg`」时，WebView2 中 `Blob + <a download>` 是否能正常弹出下载/保存！**如果 WebView2 默认拦截或静默无反应，请务必改为通过 Tauri 原生保存对话框（`tauri-plugin-dialog` save + Rust 写文件命令）落盘**，并保留自动复制剪贴板作为双重兜底！
+     - 若本机装有 Windows 版 Adobe Illustrator，实际运行导出的 `.jsx` 脚本，确认画板参考线坐标与出血框精确无偏移。
+  3. **AI 网格知识库检索**：在「智能助手」中提问「范德格拉夫 2:3:4:6 边距怎么算」「瑞士基线网格公式是什么」「Karl Gerstner 58 单位复合网格」，确认本地知识库命中 `grid-systems/*.md` 且打包进 NSIS 安装目录的 `resources/docs/grid-systems/` 完整存在。
+
+### P0-7｜字体管理：未安装字体真字形实时预览 + 临时激活 + 授权清单导出
+- **涉及代码**：`FontShelfView.tsx`、`commands.rs`（`read_font_preview_bytes`）、`core-fonts/src/activation.rs`。
+- **实测重点**：
+  1. 添加一个包含未安装 `.ttf` / `.otf` 中文字体的本地文件夹，确认无需点击「激活」即可渲染真实字形并显示「真字形预览」徽标；检查大字体库（如 50+ 中文字体）滚动流畅度与内存占用（必要时引入 `IntersectionObserver` 按可视区懒加载，避免一次加载 24 个大型中文字体文件卡顿）。
+  2. 测试点击「激活 / 停用」（Windows `AddFontResourceExW` + `WM_FONTCHANGE`），验证在 Word / Photoshop / Illustrator 中能实时识别临时激活字体，退出应用后自动卸载不污染系统字体目录。
+  3. 测试「导出授权清单」一键复制 Markdown 表格。
+
+### P0-8｜扩展市场一键安装、储存清理与双平台在线更新
+- **涉及代码**：`MarketplacePage.tsx`、`core-cleaner/src/lib.rs`、`core-updater/`。
+- **实测重点**：
+  1. 在「扩展与引擎 → 扩展市场」一键离线安装 `OxiPNG` / `FFmpeg GIF` 官方模板插件，并确认能出现在「插件运行」中。
+  2. 用临时测试文件验证储存清理移入 Windows 回收站与从回收站还原（含中文路径、空格路径）。
+  3. 测试软件更新检查（GitHub 优先 + 宝塔备用源 `https://toolbox.nichuan.shop/updates/latest.json`）、SHA-256 校验与损坏包拦截。
+
+---
+
+## 3. 公测前必须顺手修复的 Windows 原生体验精修项（强烈建议直接优化）
+
+在上一轮 Windows 实机截图中已经发现以下几处影响真实用户第一印象的细节，建议 Windows 端 Agent 本轮直接修完：
+
+1. **快捷键文案全面去 Mac 化（高优先）**：
+   - `Sidebar.tsx` 搜索框内显示 `⌘K`、`CommandPalette.tsx` 导航项显示 `⌘1`–`⌘6`、部分提示文案出现 `⌘S` / `⌘⇧J`——在 `platform === "windows"` 时统一渲染为 **`Ctrl+K`、`Ctrl+1`–`Ctrl+6`、`Ctrl+S`、`Ctrl+Alt+J/H`**，让 Windows 用户感觉这是为 Windows 精心打磨的原生应用而非 Mac 移植品。
+2. **Windows 窗口标题栏与滚动条视觉质感**：
+   - 核查 `tauri.conf.json` 在 Windows 11 下的窗口表现（必要时新增 `tauri.windows.conf.json` 优化窗口标题栏/圆角/最小尺寸）。
+   - 优化 WebView2 默认滚动条样式（`index.css` 补充精致细窄半透明 `::-webkit-scrollbar` 适配浅色/深色主题），消除 Windows 原生粗灰色滚动条的割裂感。
+3. **WebView2 导出 `.jsx` / `.svg` 稳健性**：
+   - 如 P0-6 所述，实测 `LayoutGridCalculator.tsx` 的文件下载；若 Windows WebView2 行为不够直观，升级为调用原生保存路径选择器写出文件并提示「打开所在文件夹」。
+4. **Windows 版隐藏/标注 macOS 专属功能**：
+   - 检查「设计辅助 → 转曲还原（Illustrator `.aip`）」页面在 Windows 端的展示：确保清晰标注当前 `.aip` 原生插件仅提供 macOS 版本（或明确说明 Windows 端支持情况），避免 Windows 外部测试用户误以为功能坏了。
+5. **高 DPI 多显示器屏幕吸管坐标加固**：
+   - 核查 `core-toolkit/src/color.rs` 中 PowerShell WinForms 吸管窗体是否使用 `System.Windows.Forms.SystemInformation.VirtualScreen` 覆盖全部副屏，以及调用 `SetProcessDpiAwarenessContext(-4)`（Per-Monitor V2）确保 150%/200% 混拼显示器下像素取色零偏移。
+6. **大中文字库真字形预览内存与性能护栏**：
+   - 核查 `FontShelfView.tsx` 连续加载 24 个 10–20MB 中文字体时的峰值内存，必要时改为分批并发 2 个 + `IntersectionObserver` 仅加载进入视口的未安装字体，保证 8GB/16GB 笔记本也丝滑不卡顿。
+7. **优雅退出与资源回收**：
+   - 验证从托盘「退出创作工具箱」以及点击窗口右上角 `×` 退出时：防休眠子进程（`keep_awake_child`）立即释放（`powercfg /requests` 核验无残留）、闲时守护线程干净退出、任务管理器无僵尸进程。
+
+---
+
+## 4. 面向外部用户发放公测包前的构建与交付清单
+
+当上述实机验收与体验精修全部通过后，请按以下步骤生成 Windows 公测安装包：
+
+```powershell
+# 1. 构建 Release NSIS 中文安装包
+pnpm --dir apps/desktop tauri build --bundles nsis
+
+# 2. 检查打包资源完整性（确认 docs/grid-systems、plugins、registry、templates 全部随包安装）
+# 安装到干净目录或沙盒启动测试：
+#   - 首次冷启动速度（目标 < 2 秒）
+#   - 桌面快捷方式一键生成与启动
+#   - 卸载后是否干净清理
+```
+
+### 请向主控（macOS 端）与用户回传的交付物
+1. **代码与测试报告**：推送到新分支或合并后说明 commit hash、Rust / Node / 前端测试结果、以及新增/修改了哪些 Windows 体验优化点。
+2. **真机实测验收表**：逐项标注 P0-1 至 P0-8 的实测状态（通过 / 已修复 / 已知限制），最好附 2–3 张修复后的 Windows 11 实机关键截图（工作台多硬盘 + CPU/GPU、版面网格计算器、闲时保存或屏幕吸管）。
+3. **公测包发放说明（供直接发给测试用户）**：
+   - 安装包文件名、版本号、SHA-256 校验值；
+   - 未签名公测版遇到 Windows SmartScreen「Windows 已保护你的电脑」时的正常点选步骤（点击「更多信息 → 仍要运行」）；
+   - 给测试用户的 5 个重点体验引导任务与问题反馈格式（Windows 版本、显卡型号、DPI 缩放、复现步骤与截图）。
