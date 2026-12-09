@@ -1,0 +1,74 @@
+name: Windows beta acceptance and NSIS
+
+on:
+  push:
+    branches: [codex/v2-windows-final-08f8438]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: v2/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: v2 -> target
+      - run: pnpm install --frozen-lockfile
+      - name: Rust formatting and strict Clippy
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --lib --bins -- -D warnings
+      - name: Locked Rust tests
+        run: cargo test --workspace --locked
+      - name: Desktop build and all Node tests
+        shell: bash
+        run: |
+          pnpm --dir apps/desktop typecheck
+          pnpm --dir apps/desktop build
+          node scripts/validate-plugins.mjs
+          node --test scripts/*.test.mjs
+      - name: Build NSIS beta package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: v2/apps/desktop
+        run: |
+          & .\node_modules\.bin\tauri.CMD build --ci --bundles nsis -- --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installers = @(Get-ChildItem -LiteralPath '../../target/release/bundle/nsis' -Filter '*-setup.exe')
+          if ($installers.Count -ne 1) { throw 'Expected one NSIS package' }
+          $stage = Join-Path $env:RUNNER_TEMP 'ct-windows-beta'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $artifact = Join-Path $stage 'creative-toolbox-v2_2.0.0_windows-x86_64-beta-setup.exe'
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $artifact
+          $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  creative-toolbox-v2_2.0.0_windows-x86_64-beta-setup.exe" |
+            Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: creative-toolbox-v2-windows-beta
+          if-no-files-found: error
+          path: ${{ runner.temp }}/ct-windows-beta/*
