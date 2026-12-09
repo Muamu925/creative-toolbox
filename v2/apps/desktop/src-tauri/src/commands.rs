@@ -1499,15 +1499,9 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
     }
     // An odd generation identifies one running worker. A cancelled worker cannot
     // observe a newer enable operation and resume with an old clock or configuration.
-    let Ok(previous) =
-        ctx.idle_worker_generation
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
-                (generation & 1 == 0).then(|| generation.wrapping_add(1))
-            })
-    else {
+    let Some(generation) = ctx.set_idle_worker_running(true) else {
         return;
     };
-    let generation = previous.wrapping_add(1);
     let started_at = ctx.idle_clock;
     std::thread::spawn(move || {
         while ctx.idle_worker_generation.load(Ordering::SeqCst) == generation {
@@ -2386,12 +2380,25 @@ impl Drop for AppContext {
 }
 
 impl AppContext {
+    fn set_idle_worker_running(&self, running: bool) -> Option<u64> {
+        let mut current = self.idle_worker_generation.load(Ordering::SeqCst);
+        while (current & 1 != 0) != running {
+            let next = current.wrapping_add(1);
+            match self.idle_worker_generation.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(next),
+                Err(actual) => current = actual,
+            }
+        }
+        None
+    }
+
     fn stop_idle_worker(&self) {
-        let _ = self.idle_worker_generation.fetch_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |generation| (generation & 1 != 0).then(|| generation.wrapping_add(1)),
-        );
+        let _ = self.set_idle_worker_running(false);
     }
 
     pub fn stop_background_workers(&self) {
