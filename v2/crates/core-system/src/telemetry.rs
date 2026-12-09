@@ -2069,7 +2069,7 @@ mod win_native {
             }
         }
         unsafe { CloseHandle(snap) };
-        procs.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb));
+        procs.sort_by_key(|a| std::cmp::Reverse(a.memory_mb));
         procs.truncate(8);
         procs
     }
