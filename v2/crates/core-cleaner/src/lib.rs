@@ -450,13 +450,28 @@ pub fn trash_item(path: &Path) -> std::io::Result<()> {
         if meta.file_type().is_symlink() {
             return Err(std::io::Error::other("不接受符号链接"));
         }
-        let script = if meta.is_dir() {
-            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:CT_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+        let operation = if meta.is_dir() {
+            "DeleteDirectory"
         } else {
-            "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:CT_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')"
+            "DeleteFile"
         };
+        // Keep the verbatim path for Rust's validation. The shell recycle operation
+        // accepts the corresponding DOS or UNC path.
+        let script = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName Microsoft.VisualBasic
+$target = $env:CT_TRASH_TARGET
+if ($target.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) {{
+  $target = '\\' + $target.Substring(8)
+}} elseif ($target -match '^\\\\\?\\[A-Za-z]:\\') {{
+  $target = $target.Substring(4)
+}}
+[Microsoft.VisualBasic.FileIO.FileSystem]::{operation}($target, 'OnlyErrorDialogs', 'SendToRecycleBin')
+"#
+        );
         let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .env("CT_TRASH_TARGET", path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;

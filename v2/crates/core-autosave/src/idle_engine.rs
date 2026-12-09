@@ -1164,6 +1164,40 @@ mod tests {
     }
 
     #[test]
+    fn dispatched_save_does_not_start_another_idle_episode() {
+        let cfg = IdleAutosaveConfig {
+            master_enabled: true,
+            global_mode: IdleGuardMode::Autosave,
+            ..Default::default()
+        };
+        let mut engine = IdleGuardEngine::default();
+        let receive = |idle| sample_ps_obs(idle, "poster.psd - Adobe Photoshop", false);
+        let TickDecision::Execute { rule_id, .. } =
+            engine.evaluate_tick(&cfg, &receive(4.0), 10.0, false)
+        else {
+            panic!("expected the first idle save");
+        };
+        engine.record_save_sent(&rule_id, 10.1);
+
+        assert!(matches!(
+            engine.evaluate_tick(&cfg, &receive(0.8), 11.0, false),
+            TickDecision::WaitingForIdle { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_tick(&cfg, &receive(200.0), 210.2, false),
+            TickDecision::AlreadyHandledIdleEpisode { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_tick(&cfg, &receive(0.1), 221.0, false),
+            TickDecision::WaitingForIdle { .. }
+        ));
+        assert!(matches!(
+            engine.evaluate_tick(&cfg, &receive(4.1), 225.0, false),
+            TickDecision::Execute { .. }
+        ));
+    }
+
+    #[test]
     fn respects_idle_threshold_single_fire_per_episode_and_interval_cooldown() {
         let mut cfg = IdleAutosaveConfig {
             master_enabled: true,
@@ -1389,37 +1423,4 @@ mod tests {
         assert!(decode_file_uri("https://example.com/a.psd").is_none());
         assert!(extract_windows_path_from_title("No path here").is_none());
     }
-}
-#[test]
-fn dispatched_save_does_not_start_another_idle_episode() {
-    let cfg = IdleAutosaveConfig {
-        master_enabled: true,
-        global_mode: IdleGuardMode::Autosave,
-        ..Default::default()
-    };
-    let mut engine = IdleGuardEngine::default();
-    let receive = |idle| sample_ps_obs(idle, "poster.psd - Adobe Photoshop", false);
-    let TickDecision::Execute { rule_id, .. } =
-        engine.evaluate_tick(&cfg, &receive(4.0), 10.0, false)
-    else {
-        panic!("expected the first idle save");
-    };
-    engine.record_save_sent(&rule_id, 10.1);
-
-    assert!(matches!(
-        engine.evaluate_tick(&cfg, &receive(0.8), 11.0, false),
-        TickDecision::WaitingForIdle { .. }
-    ));
-    assert!(matches!(
-        engine.evaluate_tick(&cfg, &receive(200.0), 210.2, false),
-        TickDecision::AlreadyHandledIdleEpisode { .. }
-    ));
-    assert!(matches!(
-        engine.evaluate_tick(&cfg, &receive(0.1), 221.0, false),
-        TickDecision::WaitingForIdle { .. }
-    ));
-    assert!(matches!(
-        engine.evaluate_tick(&cfg, &receive(4.1), 225.0, false),
-        TickDecision::Execute { .. }
-    ));
 }
