@@ -289,7 +289,23 @@ pub enum TickDecision {
 #[derive(Debug, Default, Clone)]
 struct RuleRuntimeState {
     last_triggered_at_secs: Option<f64>,
+    last_dispatched_save_at_secs: Option<f64>,
     handled_current_idle: bool,
+}
+
+impl RuleRuntimeState {
+    fn rearm_for_input(&mut self, last_input_secs: f64) {
+        // The OS can update its input clock when our shortcut is delivered. A timestamp
+        // near that dispatch is not enough evidence of a new user editing episode.
+        if self
+            .last_dispatched_save_at_secs
+            .is_some_and(|dispatch| (dispatch - last_input_secs).abs() <= 1.5)
+        {
+            return;
+        }
+        self.handled_current_idle = false;
+        self.last_dispatched_save_at_secs = None;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -508,6 +524,13 @@ pub fn rule_matches_observation(rule: &IdleRule, obs: &ForegroundObservation) ->
 }
 
 impl IdleGuardEngine {
+    pub fn record_save_sent(&mut self, rule_id: &str, now_secs: f64) {
+        if let Some(state) = self.per_rule.get_mut(rule_id) {
+            state.last_dispatched_save_at_secs = Some(now_secs);
+        }
+        self.total_saves_sent = self.total_saves_sent.saturating_add(1);
+    }
+
     pub fn hydrate_from_log(&mut self, mut log: PersistedIdleEvents) {
         if log.events.len() > MAX_IDLE_EVENTS {
             log.events.truncate(MAX_IDLE_EVENTS);
@@ -552,10 +575,10 @@ impl IdleGuardEngine {
         self.last_matched_rule_id = None;
         self.last_next_eligible_in_secs = None;
 
-        // Fresh user input clears "already handled this idle episode" across all rules.
+        let last_input_secs = now_secs - obs.idle_secs;
         if obs.input_pressed || obs.idle_secs < 1.5 {
             for state in self.per_rule.values_mut() {
-                state.handled_current_idle = false;
+                state.rearm_for_input(last_input_secs);
             }
         }
 
@@ -575,7 +598,7 @@ impl IdleGuardEngine {
 
         let state = self.per_rule.entry(rule.id.clone()).or_default();
         if obs.idle_secs < rule.idle_threshold_secs as f64 {
-            state.handled_current_idle = false;
+            state.rearm_for_input(last_input_secs);
             let rem = (rule.idle_threshold_secs as f64 - obs.idle_secs)
                 .ceil()
                 .max(1.0) as u64;
@@ -587,7 +610,7 @@ impl IdleGuardEngine {
         }
 
         if obs.input_pressed {
-            state.handled_current_idle = false;
+            state.rearm_for_input(last_input_secs);
             return TickDecision::Skipped {
                 rule_id: rule.id.clone(),
                 kind: IdleActivityKind::SkippedBusy,
@@ -854,14 +877,9 @@ pub fn dispatch_save_shortcut(
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::{rule_matches_observation, ForegroundObservation, IdleRule};
-    use std::cell::Cell;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::path::Path;
-
-    thread_local! {
-        static DISPATCHED_INPUT: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
-    }
 
     #[repr(C)]
     struct LastInputInfo {
@@ -945,16 +963,7 @@ mod win32 {
         if ok == 0 {
             return None;
         }
-        // SendInput updates the session clock. Keep the preceding real input until a new
-        // event replaces the timestamp carried by our own Ctrl+S sequence.
-        Some(DISPATCHED_INPUT.with(|saved| match saved.get() {
-            Some((injected, previous)) if info.dw_time == injected => previous,
-            Some((_, previous)) if info.dw_time == previous => previous,
-            _ => {
-                saved.set(None);
-                info.dw_time
-            }
-        }))
+        Some(info.dw_time)
     }
 
     fn read_idle_secs() -> f64 {
@@ -1097,9 +1106,6 @@ mod win32 {
                 std::mem::size_of::<WinInput>() as i32,
             )
         };
-        if sent > 0 {
-            DISPATCHED_INPUT.with(|saved| saved.set(Some((input_time, last_user_tick))));
-        }
         if sent != inputs.len() as u32 {
             return Err(format!(
                 "Ctrl+S 仅送达 {sent}/{} 个按键事件。若目标软件以管理员身份运行，请用普通权限重新启动目标软件后重试。",
@@ -1383,4 +1389,37 @@ mod tests {
         assert!(decode_file_uri("https://example.com/a.psd").is_none());
         assert!(extract_windows_path_from_title("No path here").is_none());
     }
+}
+#[test]
+fn dispatched_save_does_not_start_another_idle_episode() {
+    let cfg = IdleAutosaveConfig {
+        master_enabled: true,
+        global_mode: IdleGuardMode::Autosave,
+        ..Default::default()
+    };
+    let mut engine = IdleGuardEngine::default();
+    let receive = |idle| sample_ps_obs(idle, "poster.psd - Adobe Photoshop", false);
+    let TickDecision::Execute { rule_id, .. } =
+        engine.evaluate_tick(&cfg, &receive(4.0), 10.0, false)
+    else {
+        panic!("expected the first idle save");
+    };
+    engine.record_save_sent(&rule_id, 10.1);
+
+    assert!(matches!(
+        engine.evaluate_tick(&cfg, &receive(0.8), 11.0, false),
+        TickDecision::WaitingForIdle { .. }
+    ));
+    assert!(matches!(
+        engine.evaluate_tick(&cfg, &receive(200.0), 210.2, false),
+        TickDecision::AlreadyHandledIdleEpisode { .. }
+    ));
+    assert!(matches!(
+        engine.evaluate_tick(&cfg, &receive(0.1), 221.0, false),
+        TickDecision::WaitingForIdle { .. }
+    ));
+    assert!(matches!(
+        engine.evaluate_tick(&cfg, &receive(4.1), 225.0, false),
+        TickDecision::Execute { .. }
+    ));
 }

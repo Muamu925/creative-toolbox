@@ -399,7 +399,8 @@ pub struct AppContext {
     autosave_verifications: Mutex<AutosaveVerificationState>,
     idle_autosave_config: Mutex<IdleAutosaveConfig>,
     idle_autosave_engine: Mutex<IdleGuardEngine>,
-    idle_worker_active: Arc<AtomicBool>,
+    idle_worker_generation: AtomicU64,
+    idle_clock: Instant,
     font_shelf: Mutex<FontShelfState>,
     font_activations: Mutex<TempActivationManager>,
     activity: Mutex<ActivityState>,
@@ -506,7 +507,8 @@ impl AppContext {
             autosave_verifications: Mutex::new(autosave_verifications),
             idle_autosave_config: Mutex::new(idle_autosave_config),
             idle_autosave_engine: Mutex::new(idle_engine),
-            idle_worker_active: Arc::new(AtomicBool::new(false)),
+            idle_worker_generation: AtomicU64::new(0),
+            idle_clock: Instant::now(),
             font_shelf: Mutex::new(font_shelf),
             font_activations: Mutex::default(),
             activity: Mutex::new(activity),
@@ -1391,7 +1393,7 @@ fn is_aip_coordinator_recently_active(data_dir: &Path) -> bool {
 fn build_idle_snapshot(ctx: &AppContext) -> Result<IdleRuntimeSnapshot> {
     let cfg = lock(&ctx.idle_autosave_config)?.clone();
     let engine = lock(&ctx.idle_autosave_engine)?;
-    let running = ctx.idle_worker_active.load(Ordering::Relaxed);
+    let running = ctx.idle_worker_generation.load(Ordering::Relaxed) & 1 != 0;
     let aip_active = is_aip_coordinator_recently_active(&ctx.data_dir);
     Ok(engine.snapshot(&cfg, running, aip_active))
 }
@@ -1492,27 +1494,28 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
         .map(|c| c.master_enabled)
         .unwrap_or(false);
     if !should_run {
-        ctx.idle_worker_active.store(false, Ordering::SeqCst);
+        ctx.stop_idle_worker();
         return;
     }
-    if ctx
-        .idle_worker_active
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    // An odd generation identifies one running worker. A cancelled worker cannot
+    // observe a newer enable operation and resume with an old clock or configuration.
+    let Ok(previous) =
+        ctx.idle_worker_generation
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |generation| {
+                (generation & 1 == 0).then(|| generation.wrapping_add(1))
+            })
+    else {
         return;
-    }
-
-    let flag = Arc::clone(&ctx.idle_worker_active);
-    let started_at = Instant::now();
+    };
+    let generation = previous.wrapping_add(1);
+    let started_at = ctx.idle_clock;
     std::thread::spawn(move || {
-        while flag.load(Ordering::SeqCst) {
+        while ctx.idle_worker_generation.load(Ordering::SeqCst) == generation {
             let cfg = match ctx.idle_autosave_config.lock() {
                 Ok(g) => g.clone(),
                 Err(_) => break,
             };
             if !cfg.master_enabled {
-                flag.store(false, Ordering::SeqCst);
                 break;
             }
             let aip_active = is_aip_coordinator_recently_active(&ctx.data_dir);
@@ -1593,8 +1596,10 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                                     match dispatch_save_shortcut(rule, &obs) {
                                         Ok(()) => {
                                             if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
-                                                eng.total_saves_sent =
-                                                    eng.total_saves_sent.saturating_add(1);
+                                                eng.record_save_sent(
+                                                    &rule_id,
+                                                    started_at.elapsed().as_secs_f64(),
+                                                );
                                             }
                                             if let Some(doc_path) = obs.document_path.clone() {
                                                 spawn_idle_disk_mtime_watcher(
@@ -1659,7 +1664,12 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
             }
             std::thread::sleep(Duration::from_secs(2));
         }
-        flag.store(false, Ordering::SeqCst);
+        let _ = ctx.idle_worker_generation.compare_exchange(
+            generation,
+            generation.wrapping_add(1),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     });
 }
 
@@ -2376,8 +2386,16 @@ impl Drop for AppContext {
 }
 
 impl AppContext {
+    fn stop_idle_worker(&self) {
+        let _ = self.idle_worker_generation.fetch_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |generation| (generation & 1 != 0).then(|| generation.wrapping_add(1)),
+        );
+    }
+
     pub fn stop_background_workers(&self) {
-        self.idle_worker_active.store(false, Ordering::SeqCst);
+        self.stop_idle_worker();
         if let Ok(mut fonts) = self.font_activations.lock() {
             *fonts = TempActivationManager::default();
         }
