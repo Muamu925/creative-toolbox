@@ -193,16 +193,36 @@ using System.Windows.Forms;
 
 public static class CtDpi {
     [DllImport("user32.dll")]
-    public static extern bool SetProcessDPIAware();
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")]
+    private static extern bool GetPhysicalCursorPos(out Point point);
+
+    public static void UsePerMonitorPixels() {
+        var perMonitorV2 = new IntPtr(-4);
+        SetProcessDpiAwarenessContext(perMonitorV2);
+        // PowerShell can already have a process DPI context. Override its picker thread.
+        if (SetThreadDpiAwarenessContext(perMonitorV2) == IntPtr.Zero)
+            throw new InvalidOperationException("Could not select the per-monitor DPI context");
+    }
+
+    public static Point CursorPixels() {
+        Point point;
+        return GetPhysicalCursorPos(out point) ? point : Cursor.Position;
+    }
 }
 
 public class CtEyedropperForm : Form {
     private readonly Bitmap _screen;
+    private readonly Rectangle _captureBounds;
     private Point _cursor;
     public Color? PickedColor { get; private set; }
 
     public CtEyedropperForm(Bitmap screen, Rectangle bounds) {
         _screen = screen;
+        _captureBounds = bounds;
+        this.AutoScaleMode = AutoScaleMode.None;
         this.FormBorderStyle = FormBorderStyle.None;
         this.StartPosition = FormStartPosition.Manual;
         this.Bounds = bounds;
@@ -211,18 +231,24 @@ public class CtEyedropperForm : Form {
         this.DoubleBuffered = true;
         this.Cursor = Cursors.Cross;
         this.KeyPreview = true;
-        _cursor = new Point(bounds.Width / 2, bounds.Height / 2);
+        _cursor = CapturePoint();
+    }
+
+    private Point CapturePoint() {
+        Point p = CtDpi.CursorPixels();
+        return new Point(p.X - _captureBounds.Left, p.Y - _captureBounds.Top);
     }
 
     protected override void OnMouseMove(MouseEventArgs e) {
-        _cursor = e.Location;
+        _cursor = CapturePoint();
         this.Invalidate();
     }
 
     protected override void OnMouseDown(MouseEventArgs e) {
         if (e.Button == MouseButtons.Left) {
-            int x = Math.Max(0, Math.Min(_screen.Width - 1, e.X));
-            int y = Math.Max(0, Math.Min(_screen.Height - 1, e.Y));
+            Point p = CapturePoint();
+            int x = Math.Max(0, Math.Min(_screen.Width - 1, p.X));
+            int y = Math.Max(0, Math.Min(_screen.Height - 1, p.Y));
             PickedColor = _screen.GetPixel(x, y);
             this.DialogResult = DialogResult.OK;
             this.Close();
@@ -268,8 +294,8 @@ public class CtEyedropperForm : Form {
 }
 "@ -ReferencedAssemblies System.Windows.Forms,System.Drawing
 
-[void][CtDpi]::SetProcessDPIAware()
 try {
+  [CtDpi]::UsePerMonitorPixels()
   $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bmp = New-Object System.Drawing.Bitmap($vs.Width, $vs.Height)
   $g = [System.Drawing.Graphics]::FromImage($bmp)

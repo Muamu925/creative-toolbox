@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppleSlider } from "../../components/AppleSlider";
 import { readFontPreviewBytes } from "../../lib/fonts";
 import { isTauriRuntime } from "../../lib/tauri";
@@ -47,8 +47,7 @@ const LICENSE_LABELS: Record<FontLicenseTag, { label: string; tone: string }> = 
   unknown: { label: "待核实", tone: "text-[var(--ink-muted)]" },
 };
 
-const loadedPreviewFaceCache = new Map<string, string>();
-const failedPreviewFaceCache = new Set<string>();
+const MAX_VISIBLE_PREVIEW_FONTS = 8;
 
 function base64ToUint8Array(b64: string): Uint8Array {
   const binary = window.atob(b64);
@@ -75,15 +74,15 @@ function buildFontLicenseAuditMarkdown(fonts: FontAsset[]): string {
     `- 生成时间：${new Date().toLocaleString()}`,
     `- 字体总数：${fonts.length}（免费商用 ${counts.free_commercial} · 已购商用 ${counts.commercial_owned} · 仅限个人 ${counts.personal_only} · 待核实 ${counts.unknown}）`,
     "",
-    "| 字体家族 | 字重/样式 | 来源 | 授权标签 | 文件路径 |",
+    "| 字体家族 | 字重/样式 | 来源 | 授权标签 | 文件名 |",
     "| --- | --- | --- | --- | --- |",
   ];
   for (const f of fonts) {
     const sourceLabel = f.source === "local_folder" ? "本地未安装目录" : "系统字体库";
     const licenseLabel = LICENSE_LABELS[f.licenseTag].label;
-    const safePath = (f.filePath ?? "").replace(/\|/g, "\\|");
+    const fileName = (f.filePath?.split(/[\\/]/).at(-1) ?? "").replace(/\|/g, "\\|");
     lines.push(
-      `| ${f.family.replace(/\|/g, "\\|")} | ${f.style} (${f.weight}) | ${sourceLabel} | ${licenseLabel} | \`${safePath}\` |`
+      `| ${f.family.replace(/\|/g, "\\|")} | ${f.style} (${f.weight}) | ${sourceLabel} | ${licenseLabel} | ${fileName} |`
     );
   }
   return lines.join("\n");
@@ -116,9 +115,12 @@ export function FontShelfView({
   const [letterSpacing, setLetterSpacing] = useState(0);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareMode, setCompareMode] = useState(false);
-  const [previewFaces, setPreviewFaces] = useState<Record<string, string>>(() =>
-    Object.fromEntries(loadedPreviewFaceCache.entries())
-  );
+  const [previewFaces, setPreviewFaces] = useState<Record<string, string>>({});
+  const [previewIds, setPreviewIds] = useState<string[]>([]);
+  const previewRoot = useRef<HTMLDivElement>(null);
+  const faceCache = useRef(new Map<string, FontFace>());
+  const previewQueue = useRef(Promise.resolve());
+  const failedFaces = useRef(new Set<string>());
   const [copiedAudit, setCopiedAudit] = useState(false);
 
   const stats = useMemo(() => summarizeFontShelf(fonts), [fonts]);
@@ -128,43 +130,73 @@ export function FontShelfView({
     [fonts, compareIds]
   );
 
-  // Lazily hydrate real uninstalled local font faces via Web FontFace API without OS activation
+  useEffect(() => {
+    const nodes = [...(previewRoot.current?.querySelectorAll<HTMLElement>("[data-preview-font]") ?? [])];
+    const onScreen = new Set<Element>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) onScreen.add(entry.target);
+        else onScreen.delete(entry.target);
+      }
+      setPreviewIds(nodes.filter((node) => onScreen.has(node))
+        .slice(0, MAX_VISIBLE_PREVIEW_FONTS)
+        .map((node) => node.dataset.previewFont!));
+    }, { rootMargin: "80px 0px" });
+    setPreviewIds([]);
+    nodes.forEach((node) => observer.observe(node));
+    return () => observer.disconnect();
+  }, [visible, compareMode, compareFonts]);
+
   useEffect(() => {
     if (!isTauriRuntime() || typeof FontFace === "undefined") return;
     let cancelled = false;
-    const targets = (compareMode ? compareFonts : visible.slice(0, 24)).filter(
-      (f) =>
-        f.source === "local_folder" &&
-        !loadedPreviewFaceCache.has(f.id) &&
-        !failedPreviewFaceCache.has(f.id)
-    );
-    if (targets.length === 0) return;
-
-    void (async () => {
-      for (const font of targets) {
-        if (cancelled) break;
-        try {
-          const payload = await readFontPreviewBytes(font.id);
-          if (cancelled) break;
-          const bytes = base64ToUint8Array(payload.data_base64);
-          const safeFamily = `ct-preview-${font.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24)}`;
-          const face = new FontFace(safeFamily, bytes.buffer as ArrayBuffer);
-          await face.load();
-          document.fonts.add(face);
-          loadedPreviewFaceCache.set(font.id, safeFamily);
-          if (!cancelled) {
-            setPreviewFaces((prev) => ({ ...prev, [font.id]: safeFamily }));
-          }
-        } catch {
-          failedPreviewFaceCache.add(font.id);
-        }
+    const cache = faceCache.current;
+    const wanted = new Set(previewIds);
+    for (const [id, face] of cache) {
+      if (!wanted.has(id)) {
+        document.fonts.delete(face);
+        cache.delete(id);
       }
-    })();
+    }
+    const publish = () => setPreviewFaces(Object.fromEntries(
+      [...cache].map(([id, face]) => [id, face.family])
+    ));
+    publish();
 
+    async function loadFace(id: string) {
+      if (cache.has(id) || failedFaces.current.has(id)) return;
+      try {
+        const payload = await readFontPreviewBytes(id);
+        if (cancelled) return;
+        const bytes = base64ToUint8Array(payload.data_base64);
+        const family = `ct-preview-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+        const face = new FontFace(family, bytes.buffer as ArrayBuffer);
+        await face.load();
+        if (!cancelled) {
+          document.fonts.add(face);
+          cache.set(id, face);
+        }
+      } catch {
+        if (!cancelled) failedFaces.current.add(id);
+      }
+    }
+
+    previewQueue.current = previewQueue.current.then(async () => {
+      for (let i = 0; !cancelled && i < previewIds.length; i += 2) {
+        await Promise.all(previewIds.slice(i, i + 2).map(loadFace));
+        if (!cancelled) publish();
+      }
+    });
+    return () => { cancelled = true; };
+  }, [previewIds]);
+
+  useEffect(() => {
+    const cache = faceCache.current;
     return () => {
-      cancelled = true;
+      for (const face of cache.values()) document.fonts.delete(face);
+      cache.clear();
     };
-  }, [visible, compareFonts, compareMode]);
+  }, []);
 
   const handleExportLicenseAudit = async () => {
     const markdown = buildFontLicenseAuditMarkdown(visible);
@@ -193,7 +225,7 @@ export function FontShelfView({
   };
 
   return (
-    <div className="space-y-5">
+    <div ref={previewRoot} className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="apple-search-pill flex h-[30px] w-[200px] items-center px-3">
           <Search
@@ -341,7 +373,7 @@ export function FontShelfView({
       {compareMode && compareFonts.length >= 2 ? (
         <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {compareFonts.map((font) => (
-            <div key={font.id} className="apple-group-padded p-4">
+            <div key={font.id} data-preview-font={font.source === "local_folder" ? font.id : undefined} className="apple-group-padded p-4">
               <div className="mb-3 flex items-center justify-between border-b border-[var(--divider)] pb-2">
                 <span className="text-[13.5px] font-medium text-[var(--ink-primary)]">
                   {font.family} · {font.style}
@@ -446,6 +478,7 @@ export function FontShelfView({
                   return (
                     <div
                       key={font.id}
+                      data-preview-font={font.source === "local_folder" ? font.id : undefined}
                       className="apple-row flex-col items-stretch gap-2.5 py-3.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">

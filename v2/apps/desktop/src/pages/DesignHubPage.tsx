@@ -131,7 +131,22 @@ export function DesignHubPage({
           />
         )}
 
-        {subTab === "recovery" && (
+        {subTab === "recovery" && platform === "windows" && (
+          <section className="apple-group-padded space-y-2 p-5">
+            <h2 className="text-sm font-semibold">Illustrator 原生转曲还原</h2>
+            <p className="text-[13px] text-[var(--ink-secondary)]">
+              CTTextRecovery.aip 当前提供 macOS 版。Windows 可使用字体管理与离线 OCR。
+            </p>
+            <button
+              type="button"
+              onClick={() => onChangeSubTab("fonts")}
+              className="apple-btn apple-btn-secondary h-8 px-3 text-[12px]"
+            >
+              打开字体管理
+            </button>
+          </section>
+        )}
+        {subTab === "recovery" && platform !== "windows" && (
           <IllustratorRecoveryView
             status={aipBridgeStatus}
             syncing={syncingGlyphIndex}

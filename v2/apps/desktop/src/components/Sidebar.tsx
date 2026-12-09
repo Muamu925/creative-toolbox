@@ -11,10 +11,12 @@ import {
 } from "lucide-react";
 import { motion } from "motion/react";
 import { isTauriRuntime } from "../lib/tauri";
+import { commandShortcut } from "../lib/shortcuts";
 import type { AppPathsInfo, NavTab } from "../types/plugin";
 import { AppleIconBadge, type AppleBadgeTone } from "./AppleIconBadge";
 
 interface SidebarProps {
+  platform?: string;
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   onOpenCommandPalette: () => void;
@@ -49,6 +51,7 @@ const NAV_ITEMS: {
 ];
 
 export function Sidebar({
+  platform,
   activeTab,
   onSelectTab,
   onOpenCommandPalette,
@@ -97,7 +100,7 @@ export function Sidebar({
             <span>搜索</span>
           </span>
           <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-            ⌘K
+            {commandShortcut("K", platform)}
           </span>
         </button>
 

@@ -34,6 +34,7 @@ import type {
   PluginRecord,
 } from "../types/plugin";
 import { AppleIconBadge, type AppleBadgeTone } from "./AppleIconBadge";
+import { commandShortcut } from "../lib/shortcuts";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -117,7 +118,7 @@ export function CommandPalette({
         title: "工作台",
         meta: "仪表盘 · 休息提醒",
         keywords: "workbench 工作台 仪表盘 电量 储存 休息 屏幕时间",
-        shortcut: "⌘1",
+        shortcut: commandShortcut("1", platform),
         icon: LayoutGrid,
         tone: "blue",
         onSelect: () => onNavigate({ tab: "workbench" }),
@@ -128,7 +129,7 @@ export function CommandPalette({
         title: "自动保存核验",
         meta: "设计辅助",
         keywords: "autosave 自动保存 备份 核验",
-        shortcut: "⌘2",
+        shortcut: commandShortcut("2", platform),
         icon: ShieldCheck,
         tone: "green",
         onSelect: () => onNavigate({ tab: "design", designSub: "autosave" }),
@@ -169,7 +170,7 @@ export function CommandPalette({
         title: "环境与时区启动",
         meta: "AI 效率",
         keywords: "timezone launcher 时区 启动 代理 codex",
-        shortcut: "⌘3",
+        shortcut: commandShortcut("3", platform),
         icon: Clock,
         tone: "indigo",
         onSelect: () => onNavigate({ tab: "ai", aiSub: "launcher" }),
@@ -189,7 +190,7 @@ export function CommandPalette({
         group: "导航",
         title: "插件运行",
         keywords: "runner plugin 插件 运行",
-        shortcut: "⌘4",
+        shortcut: commandShortcut("4", platform),
         icon: Play,
         tone: "orange",
         onSelect: () => onNavigate({ tab: "runner" }),
@@ -199,7 +200,7 @@ export function CommandPalette({
         group: "导航",
         title: "外部工具",
         keywords: "external tools 外部 工具",
-        shortcut: "⌘5",
+        shortcut: commandShortcut("5", platform),
         icon: Box,
         tone: "teal",
         onSelect: () => onNavigate({ tab: "external" }),
@@ -210,7 +211,7 @@ export function CommandPalette({
         title: "插件管理",
         meta: "扩展与引擎",
         keywords: "plugins 插件 管理 导入",
-        shortcut: "⌘6",
+        shortcut: commandShortcut("6", platform),
         icon: Blocks,
         tone: "green",
         onSelect: () => onNavigate({ tab: "extensions", extensionsSub: "plugins" }),

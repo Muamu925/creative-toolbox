@@ -144,6 +144,14 @@ export async function getAppPaths(): Promise<AppPathsInfo | null> {
   return invoke<AppPathsInfo>("get_app_paths");
 }
 
+export async function saveLayoutGridExport(
+  format: "jsx" | "svg",
+  contents: string
+): Promise<string | null> {
+  assertTauri();
+  return invoke<string | null>("save_layout_grid_export", { format, contents });
+}
+
 export async function openPathInOs(path: string): Promise<void> {
   assertTauri();
   await invoke("open_path_in_os", { path });

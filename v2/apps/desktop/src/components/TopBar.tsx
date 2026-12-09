@@ -11,9 +11,11 @@ import {
 } from "lucide-react";
 import { LayoutGroup, motion } from "motion/react";
 import type { ThemeMode } from "../lib/theme";
+import { commandShortcut } from "../lib/shortcuts";
 import type { NavLocation, NavTab } from "../types/plugin";
 
 interface TopBarProps {
+  platform?: string;
   location: NavLocation;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -60,6 +62,7 @@ const THEME_MODES: { mode: ThemeMode; label: string; icon: typeof Sun }[] = [
 ];
 
 export function TopBar({
+  platform,
   location,
   canGoBack,
   canGoForward,
@@ -190,7 +193,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onToggleAssistant}
-            title="智能助手 (⌘J)"
+            title={`智能助手 (${commandShortcut("J", platform)})`}
             aria-label="打开智能助手"
             aria-pressed={assistantOpen}
             className={`apple-glass-pill apple-glass-pill-btn inline-flex h-[32px] items-center gap-1.5 px-3 text-[12px] font-medium transition-colors ${

@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   FileCode2,
+  FolderOpen,
   Grid2x2,
   Layers,
   ListChecks,
@@ -26,7 +27,7 @@ import {
   type LayoutGridSpec,
   type MarginCanonId,
 } from "../../lib/layoutGrid";
-import { isTauriRuntime } from "../../lib/tauri";
+import { isTauriRuntime, openPathInOs, saveLayoutGridExport } from "../../lib/tauri";
 import { copyClipboardText } from "../../lib/toolkit";
 
 interface LayoutGridCalculatorProps {
@@ -52,7 +53,7 @@ function downloadTextFile(filename: string, content: string, mime: string) {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function LayoutGridCalculator({ onNotify }: LayoutGridCalculatorProps) {
@@ -67,6 +68,8 @@ export function LayoutGridCalculator({ onNotify }: LayoutGridCalculatorProps) {
   const [tableTab, setTableTab] = useState<TableTab>("spans");
   const [hoveredCol, setHoveredCol] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [savedDirectory, setSavedDirectory] = useState<string | null>(null);
 
   const result = useMemo(() => solveLayoutGrid(spec), [spec]);
 
@@ -82,6 +85,32 @@ export function LayoutGridCalculator({ onNotify }: LayoutGridCalculatorProps) {
       onNotify(label);
     } catch {
       onNotify("复制失败，请检查系统剪贴板权限");
+    }
+  };
+
+  const exportFile = async (format: "jsx" | "svg") => {
+    const contents = format === "jsx"
+      ? exportIllustratorJsx(spec, result)
+      : exportGridSvg(spec, result);
+    if (!isTauriRuntime()) {
+      downloadTextFile(
+        `grid-${spec.width}x${spec.height}${spec.unit}-${spec.columns}x${spec.rows}.${format}`,
+        contents,
+        format === "jsx" ? "text/javascript;charset=utf-8" : "image/svg+xml;charset=utf-8"
+      );
+      return;
+    }
+    setSaving(true);
+    try {
+      const directory = await saveLayoutGridExport(format, contents);
+      if (directory) {
+        setSavedDirectory(directory);
+        onNotify(`已保存 .${format} 文件`);
+      }
+    } catch {
+      await copyWithFeedback(format, contents, `保存失败，.${format} 内容已复制`);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -857,20 +886,8 @@ export function LayoutGridCalculator({ onNotify }: LayoutGridCalculatorProps) {
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
-                disabled={!result.valid}
-                onClick={() => {
-                  const jsx = exportIllustratorJsx(spec, result);
-                  downloadTextFile(
-                    `grid-${spec.width}x${spec.height}${u}-${spec.columns}x${spec.rows}.jsx`,
-                    jsx,
-                    "text/javascript;charset=utf-8"
-                  );
-                  void copyWithFeedback(
-                    "jsx",
-                    jsx,
-                    "已下载并复制 Adobe Illustrator 参考线脚本 (.jsx)"
-                  );
-                }}
+                disabled={!result.valid || saving}
+                onClick={() => void exportFile("jsx")}
                 className="apple-btn apple-btn-primary h-8 px-3 text-[12px]"
               >
                 {copiedKey === "jsx" ? (
@@ -883,25 +900,24 @@ export function LayoutGridCalculator({ onNotify }: LayoutGridCalculatorProps) {
 
               <button
                 type="button"
-                disabled={!result.valid}
-                onClick={() => {
-                  const svg = exportGridSvg(spec, result);
-                  downloadTextFile(
-                    `grid-${spec.width}x${spec.height}${u}-${spec.columns}x${spec.rows}.svg`,
-                    svg,
-                    "image/svg+xml;charset=utf-8"
-                  );
-                  void copyWithFeedback(
-                    "svg",
-                    svg,
-                    "已下载并复制矢量 SVG 网格底图（可直接拖入 Figma / AI / PS）"
-                  );
-                }}
+                disabled={!result.valid || saving}
+                onClick={() => void exportFile("svg")}
                 className="apple-btn apple-btn-secondary h-8 px-3 text-[12px]"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>导出矢量 .svg</span>
               </button>
+
+              {savedDirectory && (
+                <button
+                  type="button"
+                  onClick={() => void openPathInOs(savedDirectory).catch(() => onNotify("无法打开保存目录"))}
+                  className="apple-btn apple-btn-secondary h-8 px-3 text-[12px]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  <span>打开所在文件夹</span>
+                </button>
+              )}
 
               <button
                 type="button"

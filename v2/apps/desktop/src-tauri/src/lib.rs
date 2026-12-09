@@ -1,4 +1,6 @@
 mod commands;
+#[cfg(target_os = "windows")]
+mod keep_awake;
 
 use commands::AppContext;
 use std::sync::Arc;
@@ -353,6 +355,7 @@ pub fn run() {
             commands::get_marketplace_index,
             commands::get_app_paths,
             commands::open_path_in_os,
+            commands::save_layout_grid_export,
             commands::list_launch_profiles,
             commands::save_launch_profile,
             commands::delete_launch_profile,
@@ -434,6 +437,19 @@ pub fn run() {
             commands::apply_app_update_and_restart,
             commands::check_aip_sync_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动创作工具箱 v2 时发生错误");
+        .on_window_event(|window, event| {
+            if cfg!(target_os = "windows")
+                && window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                window.app_handle().exit(0);
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("启动创作工具箱 v2 时发生错误")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Arc<AppContext>>().stop_background_workers();
+            }
+        });
 }

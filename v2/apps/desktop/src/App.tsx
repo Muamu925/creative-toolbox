@@ -935,6 +935,7 @@ export default function App() {
     <div className="apple-window flex h-full w-full overflow-hidden text-[var(--ink-primary)]">
       {/* Floating Liquid Glass Sidebar */}
       <Sidebar
+        platform={activePlatform}
         activeTab={activeTab}
         onSelectTab={navigateTab}
         onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -957,6 +958,7 @@ export default function App() {
       {/* Right Content Canvas */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar
+          platform={activePlatform}
           location={activeLoc}
           canGoBack={canGoBack}
           canGoForward={canGoForward}
@@ -1222,7 +1224,7 @@ export default function App() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        platform={appPaths?.platform}
+        platform={activePlatform}
         plugins={registry.plugins}
         launchProfiles={launchProfiles}
         externalTools={externalTools}

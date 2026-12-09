@@ -102,13 +102,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 type Context<'a> = State<'a, Arc<AppContext>>;
@@ -408,7 +410,10 @@ pub struct AppContext {
     colors: Mutex<ColorPaletteState>,
     updater: Mutex<UpdaterConfig>,
     update_session: Mutex<UpdateSession>,
+    #[cfg(target_os = "macos")]
     keep_awake_child: Mutex<Option<Child>>,
+    #[cfg(target_os = "windows")]
+    keep_awake_guard: Mutex<Option<crate::keep_awake::KeepAwakeGuard>>,
     catalog: ExternalToolCatalog,
     marketplace: MarketplaceIndex,
     tools_cache: Mutex<Option<CachedTools>>,
@@ -512,7 +517,10 @@ impl AppContext {
             colors: Mutex::new(colors),
             updater: Mutex::new(updater),
             update_session: Mutex::default(),
+            #[cfg(target_os = "macos")]
             keep_awake_child: Mutex::default(),
+            #[cfg(target_os = "windows")]
+            keep_awake_guard: Mutex::default(),
             tools_cache: Mutex::default(),
             tasks: Mutex::default(),
             output_dirs: Mutex::default(),
@@ -1012,6 +1020,69 @@ pub async fn open_path_in_os(ctx: Context<'_>, app: tauri::AppHandle, path: Stri
         app.opener()
             .open_path(dir.to_string_lossy(), None::<&str>)
             .map_err(|e| ApiError::new("open_failed", e))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridExportFormat {
+    Jsx,
+    Svg,
+}
+
+#[tauri::command]
+pub async fn save_layout_grid_export(
+    ctx: Context<'_>,
+    app: AppHandle,
+    format: GridExportFormat,
+    contents: String,
+) -> Result<Option<String>> {
+    if contents.is_empty() || contents.len() > 2 * 1024 * 1024 {
+        return Err(ApiError::new("invalid_input", "网格文件为空或超过 2 MiB"));
+    }
+    let ctx = Arc::clone(&ctx);
+    blocking(move || {
+        let (label, ext, name) = match format {
+            GridExportFormat::Jsx => ("Illustrator 脚本", "jsx", "grid-guides.jsx"),
+            GridExportFormat::Svg => ("SVG 矢量图", "svg", "grid-guides.svg"),
+        };
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_title("保存版面网格")
+            .set_file_name(name)
+            .add_filter(label, &[ext]);
+        if let Some(window) = app.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        let Some(chosen) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = chosen
+            .into_path()
+            .map_err(|_| ApiError::new("invalid_input", "请选择本地文件夹"))?;
+        if !path
+            .extension()
+            .and_then(|suffix| suffix.to_str())
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ext))
+        {
+            return Err(ApiError::new(
+                "invalid_input",
+                format!("文件名须以 .{ext} 结尾"),
+            ));
+        }
+        let parent = path
+            .parent()
+            .and_then(|dir| dir.canonicalize().ok())
+            .ok_or_else(|| ApiError::new("invalid_input", "保存位置不可用"))?;
+        let save_error = |_| ApiError::new("save_failed", "保存失败，请检查目录权限或文件占用");
+        let mut staged = tempfile::NamedTempFile::new_in(&parent).map_err(save_error)?;
+        staged.write_all(contents.as_bytes()).map_err(save_error)?;
+        staged.as_file().sync_all().map_err(save_error)?;
+        staged.persist(&path).map_err(|e| save_error(e.error))?;
+        lock(&ctx.output_dirs)?.insert(parent.clone());
+        Ok(Some(parent.to_string_lossy().into_owned()))
     })
     .await
 }
@@ -1519,7 +1590,7 @@ pub fn ensure_idle_autosave_worker(ctx: Arc<AppContext>, app: Option<AppHandle>)
                                         .and_then(read_file_mtime_secs);
                                     let requested_at =
                                         chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-                                    match dispatch_save_shortcut(rule) {
+                                    match dispatch_save_shortcut(rule, &obs) {
                                         Ok(()) => {
                                             if let Ok(mut eng) = ctx.idle_autosave_engine.lock() {
                                                 eng.total_saves_sent =
@@ -2192,7 +2263,7 @@ pub fn toggle_floating_window_impl(
     width: f64,
     height: f64,
 ) -> std::result::Result<bool, String> {
-    let interactive = label != "telemetry-hud";
+    let focus_on_show = label != "telemetry-hud" && !cfg!(target_os = "windows");
     if let Some(win) = app.get_webview_window(label) {
         let visible = win.is_visible().map_err(|e| e.to_string())?;
         if visible {
@@ -2203,7 +2274,7 @@ pub fn toggle_floating_window_impl(
         win.set_visible_on_all_workspaces(true)
             .map_err(|e| e.to_string())?;
         win.show().map_err(|e| e.to_string())?;
-        if interactive {
+        if focus_on_show {
             win.set_focus().map_err(|e| e.to_string())?;
         }
         return Ok(true);
@@ -2213,7 +2284,7 @@ pub fn toggle_floating_window_impl(
         .title(title)
         .inner_size(width, height)
         .resizable(true)
-        .focused(interactive)
+        .focused(focus_on_show)
         .decorations(false)
         .always_on_top(true)
         .visible_on_all_workspaces(true)
@@ -2223,7 +2294,7 @@ pub fn toggle_floating_window_impl(
         .build()
         .map_err(|e| format!("创建悬浮窗失败：{e}"))?;
     win.show().map_err(|e| e.to_string())?;
-    if interactive {
+    if focus_on_show {
         win.set_focus().map_err(|e| e.to_string())?;
     }
     Ok(true)
@@ -2299,28 +2370,43 @@ pub async fn execute_storage_cleanup(
 
 impl Drop for AppContext {
     fn drop(&mut self) {
+        self.stop_background_workers();
+        let _ = self._data_lock.unlock();
+    }
+}
+
+impl AppContext {
+    pub fn stop_background_workers(&self) {
+        self.idle_worker_active.store(false, Ordering::SeqCst);
+        if let Ok(mut fonts) = self.font_activations.lock() {
+            *fonts = TempActivationManager::default();
+        }
+        #[cfg(target_os = "macos")]
         if let Ok(mut guard) = self.keep_awake_child.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }
         }
-        let _ = self._data_lock.unlock();
+        #[cfg(target_os = "windows")]
+        if let Ok(mut guard) = self.keep_awake_guard.lock() {
+            let _ = guard.take();
+        }
     }
 }
 
 pub fn toggle_keep_awake_state(ctx: &AppContext) -> std::result::Result<bool, String> {
-    let mut guard = ctx
-        .keep_awake_child
-        .lock()
-        .map_err(|_| "状态锁不可用".to_string())?;
-    if let Some(mut child) = guard.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(false);
-    }
     #[cfg(target_os = "macos")]
     {
+        let mut guard = ctx
+            .keep_awake_child
+            .lock()
+            .map_err(|_| "状态锁不可用".to_string())?;
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(false);
+        }
         let pid_str = std::process::id().to_string();
         let child = Command::new("caffeinate")
             .args(["-d", "-i", "-w", &pid_str])
@@ -2331,24 +2417,19 @@ pub fn toggle_keep_awake_state(ctx: &AppContext) -> std::result::Result<bool, St
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let pid = std::process::id();
-        let script = format!(
-            "Add-Type -Namespace CT -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; \
-             [CT.Power]::SetThreadExecutionState(0x80000003) | Out-Null; \
-             while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Seconds 15; [CT.Power]::SetThreadExecutionState(0x80000003) | Out-Null }}"
-        );
-        let child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("启动 Windows 防休眠守护失败：{e}"))?;
-        *guard = Some(child);
+        let mut guard = ctx
+            .keep_awake_guard
+            .lock()
+            .map_err(|_| "状态锁不可用".to_string())?;
+        if guard.take().is_some() {
+            return Ok(false);
+        }
+        *guard = Some(crate::keep_awake::KeepAwakeGuard::start()?);
         Ok(true)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = ctx;
         Err("防休眠守护当前支持 macOS 与 Windows".to_string())
     }
 }
@@ -2360,15 +2441,25 @@ pub async fn toggle_keep_awake(ctx: Context<'_>) -> Result<bool> {
 
 #[tauri::command]
 pub async fn get_keep_awake_status(ctx: Context<'_>) -> Result<bool> {
-    let mut guard = lock(&ctx.keep_awake_child)?;
-    if let Some(child) = guard.as_mut() {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            *guard = None;
-            return Ok(false);
+    #[cfg(target_os = "macos")]
+    {
+        let mut guard = lock(&ctx.keep_awake_child)?;
+        if let Some(child) = guard.as_mut() {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                *guard = None;
+            }
         }
-        return Ok(true);
+        Ok(guard.is_some())
     }
-    Ok(false)
+    #[cfg(target_os = "windows")]
+    {
+        Ok(lock(&ctx.keep_awake_guard)?.is_some())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = ctx;
+        Ok(false)
+    }
 }
 
 // ── Designer Utility Toolkit (Clipboard / Shelf / Color / Vision OCR / Maintenance) ──

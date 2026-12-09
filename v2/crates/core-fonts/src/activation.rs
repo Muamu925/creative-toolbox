@@ -163,7 +163,9 @@ mod windows_ffi {
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
-    const FR_PRIVATE: u32 = 0x10;
+    const SESSION_FONT: u32 = 0;
+    const WM_FONTCHANGE: u32 = 0x001D;
+    const HWND_BROADCAST: usize = 0xFFFF;
 
     #[link(name = "gdi32")]
     extern "system" {
@@ -171,10 +173,21 @@ mod windows_ffi {
         fn RemoveFontResourceExW(name: *const u16, fl: u32, pdv: *mut c_void) -> i32;
     }
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendNotifyMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
+    }
+
+    fn notify_font_change() {
+        unsafe { SendNotifyMessageW(HWND_BROADCAST as *mut c_void, WM_FONTCHANGE, 0, 0) };
+    }
+
     pub fn register(path: &Path) -> Result<(), ActivationError> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let added = unsafe { AddFontResourceExW(wide.as_ptr(), FR_PRIVATE, std::ptr::null_mut()) };
+        let added =
+            unsafe { AddFontResourceExW(wide.as_ptr(), SESSION_FONT, std::ptr::null_mut()) };
         if added > 0 {
+            notify_font_change();
             Ok(())
         } else {
             Err(ActivationError::PlatformFailed(
@@ -185,7 +198,11 @@ mod windows_ffi {
 
     pub fn unregister(path: &Path) -> Result<(), ActivationError> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        let _ = unsafe { RemoveFontResourceExW(wide.as_ptr(), FR_PRIVATE, std::ptr::null_mut()) };
+        let removed =
+            unsafe { RemoveFontResourceExW(wide.as_ptr(), SESSION_FONT, std::ptr::null_mut()) };
+        if removed != 0 {
+            notify_font_change();
+        }
         Ok(())
     }
 }

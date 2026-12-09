@@ -8,6 +8,8 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
+  --scrollbar-thumb: rgba(87, 91, 105, 0.30);
+  --scrollbar-thumb-hover: rgba(87, 91, 105, 0.58);
 
   /* Apple macOS Light Canvas & Subtle Refraction Halo */
   --bg-canvas: #fbfbfd;
@@ -103,6 +105,8 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+  --scrollbar-thumb: rgba(218, 223, 237, 0.27);
+  --scrollbar-thumb-hover: rgba(218, 223, 237, 0.52);
 
   --bg-canvas: #1c1c1e;
   --bg-canvas-ambient: radial-gradient(
@@ -466,8 +470,8 @@ pre,
 }
 
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -475,12 +479,18 @@ pre,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(142, 142, 147, 0.34);
+  background: var(--scrollbar-thumb);
+  background-clip: padding-box;
+  border: 2px solid transparent;
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(142, 142, 147, 0.56);
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 @media (prefers-reduced-transparency: reduce) {

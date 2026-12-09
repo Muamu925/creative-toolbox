@@ -813,14 +813,20 @@ else {
 }
 
 #[cfg(target_os = "macos")]
-pub fn dispatch_save_shortcut(expected_rule: &IdleRule) -> Result<(), String> {
+pub fn dispatch_save_shortcut(
+    expected_rule: &IdleRule,
+    expected: &ForegroundObservation,
+) -> Result<(), String> {
     use std::process::Command;
 
     // Final safety verification immediately before dispatching Cmd+S
     let Some(fresh) = probe_foreground_observation() else {
         return Err("发送前未能复核前台窗口".to_string());
     };
-    if !rule_matches_observation(expected_rule, &fresh) {
+    if !rule_matches_observation(expected_rule, &fresh)
+        || fresh.process_name != expected.process_name
+        || fresh.window_title != expected.window_title
+    {
         return Err("发送前前台应用已切换，已取消保存快捷键".to_string());
     }
     if fresh.input_pressed || fresh.idle_secs < expected_rule.idle_threshold_secs as f64 {
@@ -848,9 +854,14 @@ pub fn dispatch_save_shortcut(expected_rule: &IdleRule) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 mod win32 {
     use super::{rule_matches_observation, ForegroundObservation, IdleRule};
+    use std::cell::Cell;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use std::path::Path;
+
+    thread_local! {
+        static DISPATCHED_INPUT: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
+    }
 
     #[repr(C)]
     struct LastInputInfo {
@@ -925,17 +936,33 @@ mod win32 {
         fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
     }
 
-    fn read_idle_secs() -> f64 {
+    fn last_user_input_tick() -> Option<u32> {
         let mut info = LastInputInfo {
             cb_size: std::mem::size_of::<LastInputInfo>() as u32,
             dw_time: 0,
         };
         let ok = unsafe { GetLastInputInfo(&mut info) };
         if ok == 0 {
-            return 0.0;
+            return None;
         }
+        // SendInput updates the session clock. Keep the preceding real input until a new
+        // event replaces the timestamp carried by our own Ctrl+S sequence.
+        Some(DISPATCHED_INPUT.with(|saved| match saved.get() {
+            Some((injected, previous)) if info.dw_time == injected => previous,
+            Some((_, previous)) if info.dw_time == previous => previous,
+            _ => {
+                saved.set(None);
+                info.dw_time
+            }
+        }))
+    }
+
+    fn read_idle_secs() -> f64 {
+        let Some(last_input) = last_user_input_tick() else {
+            return 0.0;
+        };
         let now = unsafe { GetTickCount() };
-        let elapsed_ms = now.wrapping_sub(info.dw_time);
+        let elapsed_ms = now.wrapping_sub(last_input);
         elapsed_ms as f64 / 1000.0
     }
 
@@ -1014,11 +1041,17 @@ mod win32 {
         })
     }
 
-    pub fn dispatch_save_shortcut(expected_rule: &IdleRule) -> Result<(), String> {
+    pub fn dispatch_save_shortcut(
+        expected_rule: &IdleRule,
+        expected: &ForegroundObservation,
+    ) -> Result<(), String> {
         let Some(fresh) = probe_foreground_observation() else {
             return Err("发送前未能复核前台窗口".to_string());
         };
-        if !rule_matches_observation(expected_rule, &fresh) {
+        if !rule_matches_observation(expected_rule, &fresh)
+            || fresh.process_name != expected.process_name
+            || fresh.window_title != expected.window_title
+        {
             return Err("发送前前台窗口已切换，已取消发送 Ctrl+S".to_string());
         }
         if fresh.input_pressed || fresh.idle_secs < expected_rule.idle_threshold_secs as f64 {
@@ -1029,6 +1062,13 @@ mod win32 {
         const KEYEVENTF_KEYUP: u32 = 0x0002;
         const VK_CONTROL: u16 = 0x11;
         const VK_S: u16 = 0x53;
+        let Some(last_user_tick) = last_user_input_tick() else {
+            return Err("无法确认最近的用户输入，已跳过发送 Ctrl+S".to_string());
+        };
+        let input_time = unsafe { GetTickCount() };
+        if input_time.wrapping_sub(last_user_tick) < expected_rule.idle_threshold_secs * 1000 {
+            return Err("发送前检测到新输入，已自动避让".to_string());
+        }
 
         let make_key = |vk: u16, flags: u32| WinInput {
             input_type: INPUT_KEYBOARD,
@@ -1037,7 +1077,7 @@ mod win32 {
                     w_vk: vk,
                     w_scan: 0,
                     dw_flags: flags,
-                    time: 0,
+                    time: input_time,
                     dw_extra_info: 0,
                 },
             },
@@ -1057,9 +1097,12 @@ mod win32 {
                 std::mem::size_of::<WinInput>() as i32,
             )
         };
+        if sent > 0 {
+            DISPATCHED_INPUT.with(|saved| saved.set(Some((input_time, last_user_tick))));
+        }
         if sent != inputs.len() as u32 {
             return Err(format!(
-                "SendInput 发送 Ctrl+S 不完整（仅送达 {sent}/{}，目标软件可能以管理员权限运行）",
+                "Ctrl+S 仅送达 {sent}/{} 个按键事件。若目标软件以管理员身份运行，请用普通权限重新启动目标软件后重试。",
                 inputs.len()
             ));
         }
@@ -1073,8 +1116,11 @@ pub fn probe_foreground_observation() -> Option<ForegroundObservation> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn dispatch_save_shortcut(expected_rule: &IdleRule) -> Result<(), String> {
-    win32::dispatch_save_shortcut(expected_rule)
+pub fn dispatch_save_shortcut(
+    expected_rule: &IdleRule,
+    expected: &ForegroundObservation,
+) -> Result<(), String> {
+    win32::dispatch_save_shortcut(expected_rule, expected)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1083,7 +1129,10 @@ pub fn probe_foreground_observation() -> Option<ForegroundObservation> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn dispatch_save_shortcut(_expected_rule: &IdleRule) -> Result<(), String> {
+pub fn dispatch_save_shortcut(
+    _expected_rule: &IdleRule,
+    _expected: &ForegroundObservation,
+) -> Result<(), String> {
     Err("当前系统暂不支持发送自动保存快捷键".to_string())
 }
 
